@@ -67,6 +67,13 @@ static volatile bool s_wx_ready = false;
 static volatile int  s_wx_kind  = -1;
 static volatile int  s_wx_temp  = 0;
 
+/* 工况信箱：手机网关推来的 OV+EV=IO,<泵>,<加热>,<进气>,<排气>,<温度>,<压力×10>,<液位>,<气体>,<报警>
+ * 中断里只做纯数值解析，刷新界面交给定时器（阶段 3 的监控页会用）*/
+static volatile bool s_io_ready = false;
+static volatile int  s_io_pump = 0, s_io_heat = 0, s_io_iv = 0, s_io_ov = 0;
+static volatile int  s_io_temp = 0, s_io_press10 = 0, s_io_level = 0, s_io_gas = 0;
+static volatile int  s_io_alarm = 0;
+
 /* 链路活跃时间戳（tick）：用来点亮主界面右上角的链路指示
  *   U = USB 在线（青色） / B = 蓝牙在线（蓝色） / 灰点 = 都没数据
  * 只要某个口收到过字节就刷新它，界面那边由 30ms 定时器判断是否超时。 */
@@ -315,6 +322,19 @@ static void link_parse_line(char *line)
         return;
     }
 
+    /* 工业工况：OV+EV=IO,<泵>,<加热>,<进气>,<排气>,<温度>,<压力×10>,<液位>,<气体>,<报警> */
+    if (strncmp(line, "OV+EV=IO,", 9) == 0) {
+        int p, h, iv, ov, t, pr, lv, g, al;
+        if (sscanf(line + 9, "%d,%d,%d,%d,%d,%d,%d,%d,%d",
+                   &p, &h, &iv, &ov, &t, &pr, &lv, &g, &al) == 9) {
+            s_io_pump = p; s_io_heat = h; s_io_iv = iv; s_io_ov = ov;
+            s_io_temp = t; s_io_press10 = pr; s_io_level = lv; s_io_gas = g;
+            s_io_alarm = al;
+            s_io_ready = true;
+        }
+        return;
+    }
+
     if (strncmp(line, "OV+EV=ASR,", 10) == 0) {        const char *p = line + 10;
         size_t i = 0;
         while (p[i] != '\0' && i < sizeof(s_asr_buf) - 1) {
@@ -433,7 +453,24 @@ static void link_poll_timer(lv_timer_t *t)
         link_send_frame("OV+PONG\r\n", 9);
     }
 
-    /* ⑤ 天气到达 → 更新日期页（LVGL 上下文）*/
+    /* ⑤ 工况到达 → 执行器或报警变化时打一行串口日志（阶段 3 会改成刷新监控页）*/
+    if (s_io_ready) {
+        static int last_sig = -1;
+        s_io_ready = false;
+        int sig = (s_io_pump << 5) | (s_io_heat << 4) | (s_io_iv << 3) | (s_io_ov << 2) | s_io_alarm;
+        if (sig != last_sig) {
+            last_sig = sig;
+            char io[96];
+            snprintf(io, sizeof(io),
+                     "[io] %dC %d.%dMPa L%d%% G%d 泵%d 加热%d 进气%d 排气%d 报警%d\r\n",
+                     s_io_temp, s_io_press10 / 10, s_io_press10 % 10,
+                     s_io_level, s_io_gas,
+                     s_io_pump, s_io_heat, s_io_iv, s_io_ov, s_io_alarm);
+            link_dbg(io);
+        }
+    }
+
+    /* ⑥ 天气到达 → 更新日期页（LVGL 上下文）*/
     if (s_wx_ready) {
         s_wx_ready = false;
         ui_date_set_weather(s_wx_kind, s_wx_temp);
