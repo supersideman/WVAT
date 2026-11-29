@@ -329,12 +329,103 @@ static void mic_pin_id_test(void)
 }
 #endif /* 引脚自测工具的 #if 0 */
 
+/* ═══════════ 引脚电平自测（诊断用，不用万用表）═══════════
+ *
+ * 目的：把「线断了 / 插错孔 / 模块没驱动」这三种情况分开。
+ *
+ * 原理：把 I2S 停掉，把几根线临时当**普通数字输入**读电平，
+ *       分别开内部下拉和内部上拉各读一次：
+ *
+ *          下拉读 0 + 上拉读 1  →  这根线是【悬空】的（没有驱动源）
+ *          两次都读 1           →  被外部【拉高】（接 3V3，或模块在驱动高）
+ *          两次都读 0           →  被外部【拉低】（接 GND，或模块在驱动低）
+ *
+ * 用法（配合串口）：
+ *   ① 烧这版固件，复位
+ *   ② 把 SD 那根线的**模块端拔下来**
+ *   ③ 分别把它碰 3V3 孔 和 GND 孔，观察 "PC3 SD" 那一行变化
+ *        碰 3V3 → 外部拉高；碰 GND → 外部拉低   ⇒ 说明线通、MCU 脚好
+ *   ④ 再插回模块：如果又变回【悬空】 ⇒ 问题在模块（它没驱动 SD）
+ */
+static int probe_read(GPIO_TypeDef *port, uint16_t pin, uint32_t pull)
+{
+    GPIO_InitTypeDef g = {0};
+    g.Pin   = pin;
+    g.Mode  = GPIO_MODE_INPUT;
+    g.Pull  = pull;
+    g.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(port, &g);
+
+    /* 等电平稳定：内部上下拉很弱（约 40kΩ），线上有电容，需要一点时间 */
+    for (volatile int i = 0; i < 5000; i++) { __NOP(); }
+
+    return (HAL_GPIO_ReadPin(port, pin) == GPIO_PIN_SET) ? 1 : 0;
+}
+
+void mic_line_probe(void)
+{
+    static const struct {
+        GPIO_TypeDef *port;
+        uint16_t      pin;
+        const char   *name;
+    } pins[] = {
+        { GPIOB, GPIO_PIN_12, "PB12 WS(fly)" },
+        { GPIOB, GPIO_PIN_13, "PB13 WS(alt)" },
+        { GPIOB, GPIO_PIN_15, "PB15 SD(alt)" },
+        { GPIOB, GPIO_PIN_10, "PB10 SCK"     },
+        { GPIOC, GPIO_PIN_3,  "PC3  SD"      },
+    };
+    const int n = (int)(sizeof(pins) / sizeof(pins[0]));
+    char buf[128];
+
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    __HAL_RCC_GPIOC_CLK_ENABLE();
+
+    /* 把 I2S 停掉，让这几根引脚脱离复用功能 */
+    SPI2->CR1 &= ~SPI_CR1_SPE;
+    SPI2->I2SCFGR = 0;
+
+    mic_print("\r\n[probe] ==== 引脚电平自测（30 秒，每秒刷一轮）====\r\n");
+    mic_print("[probe] 悬空=pull-down读0/pull-up读1；被拉高=1/1；被拉低=0/0\r\n");
+    mic_print("[probe] 请把 SD 线模块端拔下，分别碰 3V3 和 GND，看 PC3 那行\r\n\r\n");
+
+    for (int round = 0; round < 30; round++) {
+        snprintf(buf, sizeof(buf), "--- 第 %d 轮 ---\r\n", round);
+        mic_print(buf);
+
+        for (int i = 0; i < n; i++) {
+            int pd = probe_read(pins[i].port, pins[i].pin, GPIO_PULLDOWN);
+            int pu = probe_read(pins[i].port, pins[i].pin, GPIO_PULLUP);
+
+            const char *judge;
+            if      (pd == 0 && pu == 1) judge = "悬空";
+            else if (pd == 1 && pu == 1) judge = "外部拉高";
+            else if (pd == 0 && pu == 0) judge = "外部拉低";
+            else                         judge = "异常";
+
+            snprintf(buf, sizeof(buf), "   %s  pd=%d pu=%d  %s\r\n",
+                     pins[i].name, pd, pu, judge);
+            mic_print(buf);
+        }
+        HAL_Delay(1000);
+    }
+    mic_print("[probe] ==== 自测结束 ====\r\n");
+}
+
+/* 诊断开关：1 = 开机只跑引脚电平自测（不进 I2S），0 = 正常麦克风自检 */
+#define MIC_LINE_PROBE  0
+
 void mic_boot_selftest(void)
 {
 #if MIC_SELFTEST_ON_BOOT
     /* 固件版本戳：先打印，再探测。任何时候都能一眼确认烧进去的是哪一版——
      * 之前有过改了代码没重编、F8 把旧固件烧进去，对着旧行为查了半天接线。 */
-    mic_print("[mic] fw=v13 stackfix\r\n");
+    mic_print("[mic] fw=v15 mic\r\n");
+
+#if MIC_LINE_PROBE
+    mic_line_probe();      /* 只跑诊断，不进 I2S 自检 */
+    return;
+#endif
 
     /* 引脚身份自测：把待查那根线的模块端插到 2×9 上排第 2 孔（PB2）后复位，
      * 串口会打印 pinid 那一行，指出这根线到底焊在哪个脚上。 */

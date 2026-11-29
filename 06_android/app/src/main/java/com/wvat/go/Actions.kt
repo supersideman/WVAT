@@ -3,102 +3,54 @@ package com.wvat.go
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
-import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.Settings
-import android.view.KeyEvent
 
 /**
- * 动作执行：把 A01~A08 映射成手机上的真实操作。
+ * 动作执行层。
  *
- * 平台能力差异（和 PC 网关对照，论文里要写清楚）
- * ------------------------------------------------
- * | 动作 | PC | 手机 |
- * | A01 播放/暂停 | SendInput 媒体键 | dispatchMediaKeyEvent  ✅ |
- * | A02 下一首     | 同上            | 同上                     ✅ |
- * | A03 我困了     | 锁屏+静音+关屏  | 只能静音（关屏要设备管理员）⚠️ |
- * | A04/A05 音量±  | CoreAudio       | AudioManager             ✅ |
- * | A06 打开资料   | 打开文件夹      | 打开"文档"界面           ⚠️ 语义变化 |
- * | A07 查状态     | 读系统音量      | 读音量+天气              ✅ |
- * | A08 语音       | 录音+识别       | 由 App 自己录（二期）    |
+ * 方向已转工业（见 04_docs/工业场景设计.md）：
+ * **媒体控制（播放/暂停、上一首下一首、音量±）不再是主线，已停用。**
+ *
+ * 现在的处理分两类：
+ *   ① 工业动作（A21~A26 / A99）—— 阶段 0 只回执"仿真器未接入"，
+ *      阶段 2 接上工业仿真器后改为下发 HTTP 请求。
+ *   ② 手机自身能力（打开 App、设闹钟、打开无障碍设置）—— 保留，
+ *      给后面 AI 兜底用。
+ *
+ * 设计约定：本类只负责"执行 + 返回一句给手表看的回执"，不碰 UI、不碰网络。
  */
 class Actions(private val ctx: Context) {
 
     private val audio: AudioManager
         get() = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-    // ── 媒体键 ────────────────────────────────────────────
-    private fun mediaKey(keyCode: Int): Boolean = runCatching {
-        val now = android.os.SystemClock.uptimeMillis()
-        val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0)
-        val up = KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0)
-        audio.dispatchMediaKeyEvent(down)
-        audio.dispatchMediaKeyEvent(up)
-        true
-    }.getOrDefault(false)
+    /** 工业动作的占位回执（阶段 2 会换成真实的仿真器下发） */
+    private fun pending(what: String): String = "仿真器未接入（$what 暂不可用）"
 
-    fun playPause(): String =
-        if (mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)) "已切换播放" else "媒体键被系统拒绝"
+    /**
+     * 按动作码分发，返回给手表的回执文字。
+     * 返回 null 表示"不认识这个码"，由上层交给 AI 兜底。
+     */
+    fun run(code: String): String? = when (code) {
+        // ── 工业动作（阶段 0 占位）───────────────────────
+        "A21" -> pending("进料泵启停")
+        "A22" -> pending("搅拌电机启停")
+        "A23" -> pending("排料阀开关")
+        "A24" -> status()          // 查询状态：阶段 0 先返回手机侧信息，阶段 2 换成现场数据
+        "A25" -> pending("报警确认")
+        "A26" -> pending("设备复位")
+        "A99" -> pending("急停")
 
-    fun next(): String =
-        if (mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)) "已切到下一首" else "媒体键被系统拒绝"
+        // ── 已停用：媒体控制 ─────────────────────────────
+        // 保留回执而不返回 null，是为了让手表显示"已停用"而不是"不支持"，
+        // 界面上更好理解，也避免被误当成 AI 兜底去处理。
+        "A01", "A02", "A04", "A05" -> "该功能已停用（媒体控制不在本方案中）"
 
-    fun previous(): String =
-        if (mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)) "已回到上一首" else "媒体键被系统拒绝"
-
-    // ── 音量 ──────────────────────────────────────────────
-    fun volumeUp(): String = runCatching {
-        audio.adjustStreamVolume(
-            AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI
-        )
-        "音量 ${volumePercent()}%"
-    }.getOrDefault("音量调节失败")
-
-    fun volumeDown(): String = runCatching {
-        audio.adjustStreamVolume(
-            AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI
-        )
-        "音量 ${volumePercent()}%"
-    }.getOrDefault("音量调节失败")
-
-    /** 当前媒体音量百分比（0~100）*/
-    fun volumePercent(): Int = runCatching {
-        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-        cur * 100 / max
-    }.getOrDefault(-1)
-
-    fun mute(): String = runCatching {
-        audio.adjustStreamVolume(
-            AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI
-        )
-        "已静音"
-    }.getOrDefault("静音失败")
-
-    // ── 我困了：手机上没有"关屏幕"，退化为静音 ────────────
-    fun sleepy(): String = mute() + "（手机不支持关屏，已静音）"
-
-    // ── 打开资料：手机上语义变成"打开文档界面" ────────────
-    fun openDocuments(): String = runCatching {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        ctx.startActivity(i)
-        "已打开文档"
-    }.getOrElse {
-        // 有些 ROM 没有文档界面，退回到打开展示网页搜索
-        runCatching {
-            ctx.startActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.bing.com"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-            "已打开浏览器"
-        }.getOrElse { "打开失败" }
+        else -> null
     }
 
-    // ── 查状态 ────────────────────────────────────────────
+    // ── 状态查询（阶段 0 过渡实现）────────────────────────
     fun status(): String {
         val vol = volumePercent()
         val vText = if (vol < 0) "音量？" else "音量 $vol%"
@@ -112,7 +64,14 @@ class Actions(private val ctx: Context) {
         }
     }
 
-    // ── 闹钟（给"AI 兜底"用的动作之一）────────────────────
+    /** 当前媒体音量百分比（仅用于状态回执，不再提供音量调节动作）*/
+    private fun volumePercent(): Int = runCatching {
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        cur * 100 / max
+    }.getOrDefault(-1)
+
+    // ── 手机自身能力（留给 AI 兜底）──────────────────────
     fun setAlarm(hour: Int, minute: Int, label: String = ""): String = runCatching {
         val i = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, hour)
@@ -125,7 +84,6 @@ class Actions(private val ctx: Context) {
         String.format("已设 %02d:%02d 的闹钟", hour, minute)
     }.getOrElse { "设闹钟失败" }
 
-    // ── 打开指定 App（按包名）─────────────────────────────
     fun openApp(pkg: String): String = runCatching {
         val i = ctx.packageManager.getLaunchIntentForPackage(pkg)
             ?: return "没找到 $pkg"
@@ -134,7 +92,6 @@ class Actions(private val ctx: Context) {
         "已打开 $pkg"
     }.getOrElse { "打开 $pkg 失败" }
 
-    // ── 打开系统设置里的无障碍页（二期用）──────────────────
     fun openAccessibilitySettings(): String = runCatching {
         ctx.startActivity(
             Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
@@ -142,23 +99,4 @@ class Actions(private val ctx: Context) {
         )
         "已打开无障碍设置"
     }.getOrElse { "打开设置失败" }
-
-    /**
-     * 按动作码分发。返回给手表的回执文字。
-     *
-     * 不认识的动作码（或 T 自由文本）返回 null，交给上层走"AI 兜底"。
-     */
-    fun run(code: String): String? = when (code) {
-        "A01" -> playPause()
-        "A02" -> next()
-        "A03" -> sleepy()
-        "A04" -> volumeUp()
-        "A05" -> volumeDown()
-        "A06" -> openDocuments()
-        "A07" -> status()
-        "AP"  -> previous()
-        "MUTE" -> mute()
-        "DOC" -> openDocuments()
-        else -> null
-    }
 }

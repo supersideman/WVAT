@@ -33,6 +33,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Settings.init(applicationContext)      // 读回城市/上次设备（阶段 0 持久化）
         setContentView(buildUi())
         requestPermissionsIfNeeded()
     }
@@ -63,8 +64,12 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
         })
 
+        val lastDev = Settings.lastDeviceName()
         root.addView(TextView(this).apply {
-            text = "手表通过蓝牙连这台手机；转后台后由前台服务保活。"
+            text = if (lastDev.isNotEmpty())
+                "城市 ${Settings.cityName()} · 上次连接 $lastDev"
+            else
+                "城市 ${Settings.cityName()} · 尚未连接过设备"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(0, dp(4), 0, dp(12))
         })
@@ -171,6 +176,7 @@ class MainActivity : Activity() {
             .setTitle("选择已配对的蓝牙设备")
             .setItems(names) { _, which ->
                 val dev = devices[which]
+                Settings.saveDevice(dev.address, dev.name ?: "")
                 appendLog("连接 ${dev.name ?: dev.address} …")
                 Gateway.connect(this, dev)   // 连上后由 Gateway 拉起前台服务
                 updateConnectButton()
