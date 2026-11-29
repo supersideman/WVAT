@@ -87,9 +87,13 @@ object Gateway {
         )
         link = l
 
+        // 工业仿真器客户端：地址来自持久化设置（界面上可改）
+        val simUrl = Settings.simUrl()
+        log("仿真器地址：$simUrl")
         core = GatewayCore(
             send = { frame -> link?.send(frame) ?: false },
             actions = actions!!,
+            sim = SimClient(simUrl),
             log = { msg -> log(msg) },
         )
 
