@@ -190,16 +190,16 @@ int link_active_kind(void)
 const char *link_code_of(ui_icon_t kind)
 {
     switch (kind) {
-    case UI_ICON_MUSIC:  return "A01";   /* 放歌/暂停 */
-    case UI_ICON_NEXT:   return "A02";   /* 下一首 */
-    case UI_ICON_MOON:   return "A03";   /* 我困了：锁屏+静音+关屏 */
-    case UI_ICON_VOL:    return "A04";   /* 音量+ */
-    case UI_ICON_MUTE:   return "A05";   /* 音量- */
-    case UI_ICON_FOLDER: return "A06";   /* 打开资料 */
-    case UI_ICON_LIST:   return "A07";   /* 查状态 */
-    case UI_ICON_GRID:   return "A07";   /* 兼容：老的主界面「更多」格 */
+    case UI_ICON_MUSIC:  return "A21";   /* 循环泵 启/停（工业）*/
+    case UI_ICON_NEXT:   return "A22";   /* 加热器 启/停（工业）*/
+    case UI_ICON_MOON:   return "A99";   /* 急停（工业）*/
+    case UI_ICON_VOL:    return "A25";   /* 报警确认（工业）*/
+    case UI_ICON_MUTE:   return "A26";   /* 复位（工业）*/
+    case UI_ICON_FOLDER: return "A23";   /* 进气阀 开/关（工业）*/
+    case UI_ICON_LIST:   return "A24";   /* 查询工况（工业）*/
+    case UI_ICON_GRID:   return "A24";   /* 兼容：主界面「更多」格 */
     case UI_ICON_MIC:    return "A08";   /* 语音（待接） */
-    default:             return "A07";
+    default:             return "A24";
     }
 }
 
