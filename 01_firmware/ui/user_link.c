@@ -14,7 +14,7 @@
 #include "user_clock.h"
 #include "ui_rec.h"
 #include "ui_history.h"      /* 录音页：显示识别文字 */
-#include "ui_date.h"        /* 日期页：显示天气 */
+#include "ui_monitor.h"     /* 监控页：显示天气 */
 
 #define LINK_LINE_MAX   96
 #define LINK_POLL_MS    30
@@ -73,6 +73,7 @@ static volatile bool s_io_ready = false;
 static volatile int  s_io_pump = 0, s_io_heat = 0, s_io_iv = 0, s_io_ov = 0;
 static volatile int  s_io_temp = 0, s_io_press10 = 0, s_io_level = 0, s_io_gas = 0;
 static volatile int  s_io_alarm = 0;
+static volatile unsigned long s_io_last_ms = 0;
 
 /* 链路活跃时间戳（tick）：用来点亮主界面右上角的链路指示
  *   U = USB 在线（青色） / B = 蓝牙在线（蓝色） / 灰点 = 都没数据
@@ -169,6 +170,21 @@ void link_bt_set_enabled(bool on)
 bool link_bt_is_enabled(void)
 {
     return s_bt_ready;
+}
+
+void link_get_io(link_io_t *out)
+{
+    if (!out) return;
+    out->pump     = s_io_pump;
+    out->heat     = s_io_heat;
+    out->in_valve = s_io_iv;
+    out->out_valve = s_io_ov;
+    out->temp     = s_io_temp;
+    out->press10  = s_io_press10;
+    out->level    = s_io_level;
+    out->gas      = s_io_gas;
+    out->alarm    = s_io_alarm;
+    out->last_ms  = s_io_last_ms;
 }
 
 int link_active_kind(void)
@@ -330,6 +346,7 @@ static void link_parse_line(char *line)
             s_io_pump = p; s_io_heat = h; s_io_iv = iv; s_io_ov = ov;
             s_io_temp = t; s_io_press10 = pr; s_io_level = lv; s_io_gas = g;
             s_io_alarm = al;
+            s_io_last_ms = HAL_GetTick();
             s_io_ready = true;
         }
         return;
@@ -473,7 +490,7 @@ static void link_poll_timer(lv_timer_t *t)
     /* ⑥ 天气到达 → 更新日期页（LVGL 上下文）*/
     if (s_wx_ready) {
         s_wx_ready = false;
-        ui_date_set_weather(s_wx_kind, s_wx_temp);
+        ui_monitor_set_weather(s_wx_kind, s_wx_temp);
     }
 
     /* ⑤ 链路指示：最近 25 秒内谁收到过数据，就点亮谁

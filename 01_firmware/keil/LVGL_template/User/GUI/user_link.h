@@ -53,6 +53,20 @@ const char *link_code_of(ui_icon_t kind);
 void link_bt_set_enabled(bool on);
 bool link_bt_is_enabled(void);
 
+/** 最近一次收到的工业工况（手机网关推来的 OV+EV=IO）*/
+typedef struct {
+    int pump, heat, in_valve, out_valve;   /* 执行器：0=停 1=运行 */
+    int temp;                              /* 温度 ℃ */
+    int press10;                           /* 压力 ×10（24 表示 2.4MPa）*/
+    int level;                             /* 液位 % */
+    int gas;                               /* 气体浓度 ppm */
+    int alarm;                             /* 报警位（见 04_docs/工业场景设计.md）*/
+    unsigned long last_ms;                 /* 最近一次收到的 tick；0 = 从未收到 */
+} link_io_t;
+
+/** 取最近一次工况（结构体拷贝，可在任意上下文调用）*/
+void link_get_io(link_io_t *out);
+
 /** 当前活跃链路：0=无 1=USB 2=蓝牙
  *  判据是"最近 25 秒内哪一路收到过字节"（网关每 20 秒发一次 PING）。*/
 int  link_active_kind(void);

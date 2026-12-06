@@ -9,7 +9,7 @@
 #include "ui_theme.h"
 #include "ui_icons.h"
 #include "ui_drawer.h"
-#include "ui_date.h"
+#include "ui_monitor.h"
 #include "ui_settings.h"
 #include "ui_status.h"
 #include "ui_rec.h"
@@ -170,16 +170,31 @@ static void on_bg_released(lv_event_t *e)
     if (dx <= -UI_PAGE_SWIPE_PX) {          /* 向左滑 → 右页：设置 */
         ui_settings_open();
     } else if (dx >= UI_PAGE_SWIPE_PX) {    /* 向右滑 → 左页：日期 */
-        ui_date_open();
+        ui_monitor_open();
     }
 }
 
-/** 一个意图格：66×66 圆角卡片 + 居中图标（可点、有按下反馈） */
-static lv_obj_t *tile(lv_obj_t *parent, int x, ui_icon_t kind, uint32_t color)
+/** 格子下方的中文标注（图标语义变了，光看图标认不出来）*/
+static void tile_label(lv_obj_t *card, const char *txt)
+{
+    lv_obj_t *l = lv_label_create(card);
+    lv_obj_set_pos(l, 0, UI_TILE_SIZE - 18);
+    lv_obj_set_width(l, UI_TILE_SIZE);
+    lv_obj_set_style_text_font(l, &lv_font_cn_14, 0);
+    lv_obj_set_style_text_color(l, COL(UI_C_DIM), 0);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(l, txt);
+}
+
+/** 一个意图格：66×66 圆角卡片 + 图标 + 中文标注（可点、有按下反馈） */
+static lv_obj_t *tile(lv_obj_t *parent, int x, ui_icon_t kind, uint32_t color,
+                      const char *label)
 {
     lv_obj_t *card = box(parent, x, UI_TILE_Y, UI_TILE_SIZE, UI_TILE_SIZE,
                          UI_TILE_RADIUS, UI_C_CARD, LV_OPA_COVER);
-    ui_icon_draw(card, kind, UI_TILE_SIZE / 2, UI_ICON_CY, 30, color);
+    /* 图标上移 6px，把底部让给中文 */
+    ui_icon_draw(card, kind, UI_TILE_SIZE / 2, UI_ICON_CY - 6, 30, color);
+    tile_label(card, label);
     make_pressable(card, on_tile_clicked, (void *)(intptr_t)kind);
     return card;
 }
@@ -189,7 +204,8 @@ static lv_obj_t *tile_more(lv_obj_t *parent, int x)
 {
     lv_obj_t *card = box(parent, x, UI_TILE_Y, UI_TILE_SIZE, UI_TILE_SIZE,
                          UI_TILE_RADIUS, UI_C_CARD, LV_OPA_COVER);
-    ui_icon_draw(card, UI_ICON_GRID, UI_TILE_SIZE / 2, UI_ICON_CY, 30, UI_C_ACCENT);
+    ui_icon_draw(card, UI_ICON_GRID, UI_TILE_SIZE / 2, UI_ICON_CY - 6, 30, UI_C_ACCENT);
+    tile_label(card, "更多");
     make_pressable(card, on_more_clicked, NULL);
     return card;
 }
@@ -266,8 +282,10 @@ void ui_main_build(lv_obj_t *parent)
 
     /* 3 个意图格：只放最常用的两个 + 「更多」
        （拓展指令都在抽屉里，避免和抽屉重复）*/
-    tile(s_scr, UI_TILE_X0,                     UI_ICON_MUSIC,  UI_C_TEXT);  /* A01 播放/暂停 */
-    tile(s_scr, UI_TILE_X0 + UI_TILE_STEP,      UI_ICON_NEXT,   UI_C_TEXT);  /* A02 下一首 */
+    /* 工业语义（2026-11-30）：泵 / 加热 / 更多
+     * 动作码映射见 user_link.c 的 link_code_of()：A21 泵、A22 加热 */
+    tile(s_scr, UI_TILE_X0,                UI_ICON_PUMP, UI_C_ACCENT, "泵");
+    tile(s_scr, UI_TILE_X0 + UI_TILE_STEP, UI_ICON_HEAT, UI_C_WARN,   "加热");
     tile_more(s_scr, UI_TILE_X0 + UI_TILE_STEP * 2);
 
     /* 麦克风大按钮（无文字） */

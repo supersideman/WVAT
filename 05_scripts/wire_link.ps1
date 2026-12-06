@@ -22,7 +22,7 @@ $uv = Join-Path $proj "MDK-ARM\LCD.uvprojx"
 $p = Get-Content $uv -Raw
 
 # 需要参与编译的 .c（新增文件必须列进来，否则 Keil 根本不会编它）
-$needC = @("ui_main.c", "ui_icons.c", "user_link.c", "ui_drawer.c", "ui_lock.c", "ui_stage.c", "user_clock.c", "ui_status.c", "ui_rec.c", "ui_history.c", "user_i2s.c", "lv_font_cn_14.c", "ui_settings.c", "user_backlight.c", "ui_date.c")
+$needC = @("ui_main.c", "ui_icons.c", "user_link.c", "ui_drawer.c", "ui_lock.c", "ui_stage.c", "user_clock.c", "ui_status.c", "ui_rec.c", "ui_history.c", "user_i2s.c", "lv_font_cn_14.c", "ui_settings.c", "user_backlight.c", "ui_monitor.c")
 
 $missing = @()
 foreach ($c in $needC) { if ($p -notmatch [regex]::Escape($c)) { $missing += $c } }
@@ -174,8 +174,10 @@ Get-ChildItem "$src\*" -File -Include *.c,*.h | ForEach-Object {
 if ($fixed -eq 0) { Write-Output "  OK: 全部 .c/.h 都是单个 UTF-8 BOM" }
 else {
     Write-Output ("  已修复 " + $fixed + " 个文件，重新同步到工程...")
-    Get-ChildItem "$src\*" -File -Include *.c,*.h | ForEach-Object {
-        Copy-Item $_.FullName (Join-Path $dst $_.Name) -Force
-    }
+    # 用与第 1 步相同的目标目录。
+    # 原来这里写 (Join-Path $dst ...)，而 $dst 从未定义（一直是 null），
+    # 所以在"修过 BOM"的分支里必然抛参数绑定异常并以退出码 1 结束——
+    # 看起来像失败，其实前面都成功了。踩过。
+    $allsrc | Copy-Item -Destination (Join-Path $proj "User\GUI") -Force
     Write-Output "  已重新同步"
 }

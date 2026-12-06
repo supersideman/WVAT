@@ -285,6 +285,81 @@ static void ic_back(lv_obj_t *p, int cx, int cy, int s, uint32_t c)
 
 /* ── 总入口 ───────────────────────────────────────────────── */
 
+/* ── 工业图标 ───────────────────────────────────────────────
+ *
+ * 这些不是"装饰"，是工业终端的第一层可读性：
+ * 戴手套、看小屏、语音嘈杂的现场，图标形状比文字更快被认出。
+ * 全部用 put/disc/polyline 现画，零位图、零字库。
+ */
+
+/** 循环泵：泵壳（圆）+ 三片叶轮缺口 + 顶部出口管 */
+static void ic_pump(lv_obj_t *p, int cx, int cy, int s, uint32_t c)
+{
+    int r  = (s * 30) / 100;
+    int bw = (s * 13) / 100;            /* 出口管宽 */
+    int bh = (s * 20) / 100;            /* 出口管高 */
+
+    put(p, cx - bw / 2, cy - r - bh + 3, bw, bh, 1, c);   /* 出口管 */
+    disc(p, cx, cy, r, c);                                 /* 泵壳 */
+
+    /* 叶轮：三个等距缺口（用卡片底色挖，和月牙同一手法）*/
+    int gr = (s * 9) / 100;
+    disc(p, cx,                    cy - (s * 17) / 100, gr, UI_C_CARD);
+    disc(p, cx - (s * 15) / 100,   cy + (s * 9) / 100,  gr, UI_C_CARD);
+    disc(p, cx + (s * 15) / 100,   cy + (s * 9) / 100,  gr, UI_C_CARD);
+
+    disc(p, cx, cy, (s * 6) / 100, c);                     /* 轴心 */
+}
+
+/** 加热：三道热浪（折线），横向 */
+static void ic_heat(lv_obj_t *p, int cx, int cy, int s, uint32_t c)
+{
+    int w = (s * 2) / 26; if (w < 2) w = 2;
+    int half = (s * 33) / 100;
+    int amp  = (s * 9) / 100;
+    int step = (s * 21) / 100;
+
+    for (int i = -1; i <= 1; i++) {
+        int y = cy + i * step;
+        lv_point_t pts[3] = {
+            { cx - half, y + amp },
+            { cx,        y - amp },
+            { cx + half, y + amp },
+        };
+        polyline(p, pts, 3, w, c);
+    }
+}
+
+/** 阀门：蝶形阀体（两个三角）+ 阀杆 + 手轮 */
+static void ic_valve(lv_obj_t *p, int cx, int cy, int s, uint32_t c)
+{
+    int w  = (s * 2) / 26; if (w < 2) w = 2;
+    int hw = (s * 30) / 100;
+    int hh = (s * 17) / 100;
+    int ty = cy - hh, by = cy + hh;
+
+    lv_point_t left[4]  = { {cx - hw, ty}, {cx - hw, by}, {cx, cy}, {cx - hw, ty} };
+    lv_point_t right[4] = { {cx + hw, ty}, {cx + hw, by}, {cx, cy}, {cx + hw, ty} };
+    polyline(p, left,  4, w, c);
+    polyline(p, right, 4, w, c);
+
+    /* 阀杆 */
+    put(p, cx - w / 2, ty - (s * 14) / 100, w, (s * 14) / 100, 0, c);
+    /* 手轮 */
+    put(p, cx - (s * 11) / 100, ty - (s * 24) / 100, (s * 22) / 100, w, w / 2, c);
+}
+
+/** 急停：禁止符（环）+ 中间方块 */
+static void ic_stop(lv_obj_t *p, int cx, int cy, int s, uint32_t c)
+{
+    int r = (s * 33) / 100;
+    int q = (s * 21) / 100;
+
+    disc(p, cx, cy, r, c);
+    disc(p, cx, cy, r - (s * 9) / 100, UI_C_CARD);        /* 挖空成环 */
+    put(p, cx - q / 2, cy - q / 2, q, q, (s * 6) / 100, c);
+}
+
 void ui_icon_draw(lv_obj_t *parent, ui_icon_t kind, int cx, int cy, int size,
                   uint32_t color)
 {

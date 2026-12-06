@@ -23,7 +23,7 @@
 #include "main.h"
 #include "ui_lock.h"
 #include "ui_main.h"
-#include "ui_date.h"
+#include "ui_monitor.h"
 
 /* RTC 写保护解锁/上锁的固定魔数（参考 RM0383 §26.3.5）*/
 #define RTC_KEY1  0xCAu
@@ -275,7 +275,7 @@ void clock_publish(void)
     clock_refresh_cache();
     ui_main_set_time(s_time_str, s_date_str);
     ui_lock_set_time(s_time_str, s_date_str);
-    ui_date_set_text(s_day_str, s_ym_str, s_wd_str);
+    ui_monitor_set_time(s_time_str, s_date_str);
 }
 
 void clock_start_ui_timer(void)

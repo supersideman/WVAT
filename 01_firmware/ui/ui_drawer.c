@@ -180,11 +180,11 @@ typedef struct {
 
 /* 6 个拓展指令（主界面已占用 A01 播放/暂停、A02 下一首）*/
 static const drw_item_t k_items[6] = {
-    { UI_ICON_MOON,   UI_C_TEXT   },   /* A03 我困了   */
-    { UI_ICON_VOL,    UI_C_TEXT   },   /* A04 音量+    */
-    { UI_ICON_MUTE,   UI_C_TEXT   },   /* A05 音量-    */
-    { UI_ICON_FOLDER, UI_C_TEXT   },   /* A06 打开资料 */
-    { UI_ICON_LIST,   UI_C_TEXT   },   /* A07 查状态   */
+    { UI_ICON_STOP,   UI_C_DANGER },   /* A99 急停     */
+    { UI_ICON_OK,     UI_C_TEXT   },   /* A25 报警确认 */
+    { UI_ICON_BACK,   UI_C_TEXT   },   /* A26 复位     */
+    { UI_ICON_VALVE,  UI_C_TEXT   },   /* A23 进气阀   */
+    { UI_ICON_LIST,   UI_C_TEXT   },   /* A24 查询工况 */
     { UI_ICON_MIC,    UI_C_ACCENT },   /* A08 语音     */
 };
 

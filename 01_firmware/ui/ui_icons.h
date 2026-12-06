@@ -34,6 +34,11 @@ typedef enum {
     UI_ICON_OK,          /* 对勾 */
     UI_ICON_CROSS,       /* 叉 */
     UI_ICON_BACK,        /* 返回箭头 < */
+    /* ── 工业图标（2026-11-30 转向后新增）── */
+    UI_ICON_PUMP,        /* 循环泵：泵壳 + 叶轮 + 出口管 */
+    UI_ICON_HEAT,        /* 加热：三道热浪 */
+    UI_ICON_VALVE,       /* 阀门：蝶形阀体 + 阀杆手轮 */
+    UI_ICON_STOP,        /* 急停：禁止符 + 方块 */
 } ui_icon_t;
 
 /**
