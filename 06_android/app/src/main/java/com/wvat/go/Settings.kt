@@ -26,10 +26,10 @@ object Settings {
     private const val K_LON = "lon"
     private const val K_DEV_ADDR = "dev_addr"
     private const val K_DEV_NAME = "dev_name"
-    private const val K_SIM_URL = "sim_url"
+    private const val K_SYNC_PORT = "sync_port"
 
-    /** 仿真器默认地址：手机和电脑要在同一局域网，实际 IP 由用户在界面上填 */
-    private const val DEFAULT_SIM_URL = "http://192.168.1.100:8710"
+    /** 同步服务端口：电脑（设备网关）会连这个端口来同步 */
+    private const val DEFAULT_SYNC_PORT = 8711
 
     private lateinit var sp: SharedPreferences
 
@@ -73,13 +73,12 @@ object Settings {
     fun lastDeviceName(): String =
         if (::sp.isInitialized) sp.getString(K_DEV_NAME, "") ?: "" else ""
 
-    // ── 工业仿真器地址 ────────────────────────────────────
-    fun saveSimUrl(url: String) {
-        if (!::sp.isInitialized) return
-        sp.edit().putString(K_SIM_URL, url.trim()).apply()
-    }
+    // ── 同步服务端口 ──────────────────────────────────────
+    fun syncPort(): Int =
+        if (::sp.isInitialized) sp.getInt(K_SYNC_PORT, DEFAULT_SYNC_PORT) else DEFAULT_SYNC_PORT
 
-    fun simUrl(): String =
-        if (::sp.isInitialized) sp.getString(K_SIM_URL, DEFAULT_SIM_URL) ?: DEFAULT_SIM_URL
-        else DEFAULT_SIM_URL
+    fun saveSyncPort(port: Int) {
+        if (!::sp.isInitialized) return
+        sp.edit().putInt(K_SYNC_PORT, port).apply()
+    }
 }

@@ -47,6 +47,7 @@ import argparse
 import json
 import threading
 import time
+import urllib.request
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -148,6 +149,17 @@ class Plant:
             return ""
         names = [n for bit, n in ALARM_NAMES if mask & bit]
         return "/".join(names)
+
+    def enter_safe(self, why: str) -> None:
+        """主动进入安全状态：停加热、关进气阀，并标记失联。
+        反向轮询模式下，手机（终端）联系不上时由电脑调用。"""
+        with self.lock:
+            if self.lost:
+                return
+            self.lost = True
+            self.heat = False
+            self.in_valve = False
+            self.log("safety", why)
 
     # ── 每步物理 ──────────────────────────────────────────
     def step(self, dt: float) -> None:
@@ -323,6 +335,63 @@ def sim_loop(quiet: bool) -> None:
         time.sleep(TICK)
 
 
+# ── 反向轮询（手机做服务端，电脑主动去同步）──────────────
+#
+# 为什么有这个模式
+# ----------------
+# 正向（手机来连电脑的 8710）会被 Windows 防火墙拦，而且要求两边同一网段。
+# 反过来就干净得多：
+#   · 手机开热点当下"中心"，电脑作为客户端连上去
+#   · 电脑每 200ms 主动 POST 一次：上报工况 + 领取指令
+#   · Android 不拦入站，所以手机侧不用做任何系统配置
+# 工业上这就是"设备网关主动上报 + 拉令"，是 NAT/防火墙后面常见做法。
+#
+# 一次往返完成三件事：
+#   ① 上报当前工况（status）
+#   ② 回填上一条指令的执行结果（results）
+#   ③ 领取新指令（cmds）
+def remote_loop(url: str, quiet: bool) -> None:
+    results: list[dict] = []          # 待回填的指令结果
+    last_ok = time.time()
+    tick = 0.2
+
+    while True:
+        body = {"status": PLANT.snapshot(), "results": results}
+        results = []
+        try:
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(
+                url.rstrip("/") + "/sync", data=data,
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=2) as resp:
+                reply = json.loads(resp.read().decode("utf-8"))
+            last_ok = time.time()
+            with PLANT.lock:
+                PLANT.last_beat = time.time()
+                PLANT.lost = False
+
+            for c in reply.get("cmds", []):
+                cid = c.get("id", 0)
+                action = str(c.get("action", ""))
+                ok, text = PLANT.command(action)
+                results.append({"id": cid, "ok": ok, "text": text})
+
+            if not quiet:
+                s = PLANT.snapshot()
+                print("[sim] %.1f℃ %.2fMPa 液位%.0f%% 气体%.0fppm | 泵%d 加热%d 进气%d 排气%d | %s"
+                      % (s["temp"], s["press"], s["level"], s["gas"],
+                         s["pump"], s["heat"], s["in_valve"], s["out_valve"],
+                         s["alarm_text"] or "正常"), flush=True)
+        except Exception as e:                     # noqa: BLE001
+            # 联系不上手机＝终端失联；超过 10 秒就进安全状态
+            if time.time() - last_ok > LOST_TIMEOUT:
+                PLANT.enter_safe("终端（手机）失联 %.0f 秒 → 自动停加热、关进气阀" % LOST_TIMEOUT)
+            if not quiet:
+                print("[sim] 同步失败：%s %s" % (type(e).__name__, e), flush=True)
+        time.sleep(tick)
+
+
 # ── HTTP ─────────────────────────────────────────────────
 class Handler(BaseHTTPRequestHandler):
     server_version = "WVATSim/0.1"
@@ -391,7 +460,20 @@ def main() -> int:
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8710)
     ap.add_argument("--quiet", action="store_true", help="不打印每秒状态")
+    ap.add_argument("--remote", default="", metavar="URL",
+                    help="反向轮询模式：手机做服务端，例如 http://192.168.43.1:8711")
     args = ap.parse_args()
+
+    # 反向轮询模式：不起 HTTP 服务，改成主动去连手机
+    if args.remote:
+        print("[sim] 反向轮询模式 → %s" % args.remote, flush=True)
+        print("[sim] 手机端 App 需要打开（它监听 8711）", flush=True)
+        threading.Thread(target=sim_loop, args=(True,), daemon=True).start()
+        try:
+            remote_loop(args.remote, args.quiet)
+        except KeyboardInterrupt:
+            print("\n[sim] 退出")
+        return 0
 
     threading.Thread(target=sim_loop, args=(args.quiet,), daemon=True).start()
 

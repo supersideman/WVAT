@@ -38,6 +38,7 @@ object Gateway {
     private var actions: Actions? = null
     private var link: BtLink? = null
     private var core: GatewayCore? = null
+    private var server: LinkServer? = null
 
     @Volatile var state: String = "未连接"
         private set
@@ -87,21 +88,30 @@ object Gateway {
         )
         link = l
 
-        // 工业仿真器客户端：地址来自持久化设置（界面上可改）
-        val simUrl = Settings.simUrl()
-        log("仿真器地址：$simUrl")
         core = GatewayCore(
             send = { frame -> link?.send(frame) ?: false },
             actions = actions!!,
-            sim = SimClient(simUrl),
             log = { msg -> log(msg) },
         )
+
+        // 反向轮询：手机当服务端，等电脑来 /sync（不用碰 Windows 防火墙）
+        val port = Settings.syncPort()
+        server = LinkServer(
+            port = port,
+            handler = { status, results -> core?.onSync(status, results) ?: "[]" },
+            log = { msg -> log(msg) },
+        )
+        if (!server!!.start()) {
+            log("[!] 同步服务没起来：检查端口 $port 是否被占用")
+        }
 
         state = "连接中…"
         l.connect(device)
     }
 
     fun disconnect() {
+        server?.stop()
+        server = null
         core?.stop()
         link?.disconnect()
         core = null

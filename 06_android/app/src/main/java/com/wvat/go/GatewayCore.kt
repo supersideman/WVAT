@@ -2,44 +2,44 @@ package com.wvat.go
 
 import android.os.Handler
 import android.os.Looper
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
 
 /**
- * 网关核心：手机侧的全部周期任务与指令分发。
+ * 网关核心：手机侧的周期任务与指令分发。
  *
- * 与 PC 端 02_gateway/gateway.py 的职责对应，但方向转了工业（阶段 2）：
+ * 链路方向（2026-11-30 定）：**反向轮询**
+ *   电脑（仿真器/设备网关）每 200ms 主动 POST 到手机的 /sync，
+ *   一次往返完成"上报工况 + 回填结果 + 领取新指令"。
+ *   好处：Android 不拦入站，完全不需要在 Windows 上配防火墙。
  *
+ * 手机这边要做的事
+ * ----------------
  *   ① 授时   连上手表就发 OV+EV=TIME，之后每 30 秒
- *   ② 心跳   对**手表**每 20 秒 PING（判链路）；对**仿真器**每 3 秒 heartbeat（防 fail-safe）
- *   ③ 状态   每 1 秒拉一次仿真器 /status → 转成 OV+EV=IO 帧推给手表
- *   ④ 指令   手表 OV+AI=<id>,<code> → 映射成仿真器动作 → 回 OV+AR
- *   ⑤ 天气   每 5 分钟（保留，日期页用）
+ *   ② 心跳   对**手表**每 20 秒 PING（判蓝牙链路）
+ *   ③ 指令   手表 OV+AI=<id>,<code> → 排队 → 等设备来领
+ *   ④ 工况   /sync 里带来的 status → 转 OV+EV=IO 推给手表
+ *   ⑤ 回执   /sync 里带来的 results → 转 OV+AR 回手表
+ *   ⑥ 天气   每 5 分钟（日期页用，保留）
  *
- * 动作映射（工业语义，2026-11-22 定）
- *   A21 循环泵 启/停（按当前状态取反）
- *   A22 加热器 启/停
- *   A23 进气阀 开/关
- *   A24 查询状态（回执现场数据）
- *   A25 报警确认
- *   A26 复位
- *   A99 急停
+ * 动作码映射：A21 泵 / A22 加热 / A23 进气阀 / A24 查询 / A25 报警确认 /
+ *             A26 复位 / A99 急停
  */
 class GatewayCore(
     private val send: (String) -> Boolean,
     private val actions: Actions,
-    private val sim: SimClient?,
     private val log: (String) -> Unit,
 ) {
     companion object {
         private const val TICK_MS = 500L
         private const val TIME_SYNC_MS = 30_000L
         private const val PING_MS = 20_000L
-        private const val SIM_BEAT_MS = 3_000L
-        private const val SIM_POLL_MS = 1_000L
         private const val WX_MS = 300_000L
         private const val MAX_MISSED_PONG = 3
         private const val DEDUP_WINDOW = 8
+        private const val CMD_TIMEOUT_MS = 10_000L   // 设备 10 秒不领指令就作废
+        private const val SYNC_ALIVE_MS = 5_000L     // 设备多久没同步算失联
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -47,8 +47,6 @@ class GatewayCore(
 
     private var lastTimeSync = 0L
     private var lastPing = 0L
-    private var lastBeat = 0L
-    private var lastPoll = 0L
     private var lastWx = 0L
     private var missedPong = 0
     private var sawDevice = false
@@ -56,8 +54,18 @@ class GatewayCore(
     private var lastReqId = 0
     private val seenReqIds = ArrayDeque<Int>()
 
-    /** 最近一次从仿真器拿到的工况；用于"启/停"取反与状态回执 */
+    /** 最近一次同步时间：判断电脑侧是否还活着 */
+    @Volatile private var lastSyncAt = 0L
+
+    /** 最近一次工况（界面显示 + "启/停"取反用） */
     @Volatile private var lastStatus: JSONObject? = null
+
+    /** 待设备领取的指令 */
+    private class Pending(val cmdId: Int, val watchReqId: Int, val action: String, val at: Long)
+
+    private val lock = Any()
+    private val pending = mutableListOf<Pending>()
+    private var nextCmdId = 1
 
     val isRunning: Boolean get() = running
 
@@ -66,20 +74,20 @@ class GatewayCore(
         running = true
         lastTimeSync = 0L
         lastPing = 0L
-        lastBeat = 0L
-        lastPoll = 0L
         lastWx = 0L
         missedPong = 0
         sawDevice = false
         lastReqId = 0
         seenReqIds.clear()
+        synchronized(lock) { pending.clear(); nextCmdId = 1 }
         handler.post(tick)
-        log("网关已启动：授时 30s · 手表心跳 20s · 仿真器心跳 3s · 工况 1s")
+        log("网关已启动：授时 30s · 手表心跳 20s · 等设备同步")
     }
 
     fun stop() {
         running = false
         handler.removeCallbacks(tick)
+        synchronized(lock) { pending.clear() }
         log("网关已停止")
     }
 
@@ -106,21 +114,20 @@ class GatewayCore(
                 }
             }
 
-            // 仿真器心跳：不发它就会判"终端失联"并进 fail-safe
-            if (sim != null && now - lastBeat >= SIM_BEAT_MS) {
-                lastBeat = now
-                sim.heartbeat()
-            }
-
-            // 工况轮询 → 推给手表
-            if (sim != null && now - lastPoll >= SIM_POLL_MS) {
-                lastPoll = now
-                pollStatus()
-            }
-
             if (sawDevice && now - lastWx >= WX_MS) {
                 lastWx = now
                 pushWeather()
+            }
+
+            // 设备超过 10 秒不来领指令 → 作废并回执超时
+            val expired: List<Pending>
+            synchronized(lock) {
+                expired = pending.filter { now - it.at > CMD_TIMEOUT_MS }
+                pending.removeAll(expired)
+            }
+            for (p in expired) {
+                send(OvProtocol.ack(p.watchReqId, false, "设备未响应（10s 超时）"))
+                log("→ ERR #${p.watchReqId} 指令超时（${p.action}）")
             }
 
             handler.postDelayed(this, TICK_MS)
@@ -134,34 +141,6 @@ class GatewayCore(
                 c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), c.get(Calendar.SECOND),
                 c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH),
             )
-        )
-    }
-
-    private fun pollStatus() {
-        sim ?: return
-        sim.status { o ->
-            if (o == null) return@status
-            lastStatus = o
-            val frame = ioFrame(o)
-            handler.post { send(frame) }
-        }
-    }
-
-    /**
-     * 工况帧：OV+EV=IO,<泵>,<加热>,<进气>,<排气>,<温度>,<压力×10>,<液位>,<气体>,<报警>
-     * 例：OV+EV=IO,1,0,1,0,68,24,55,12,0
-     *     泵运行/加热停/进气开/排汽关/68℃/2.4MPa/液位55%/气体12ppm/无报警
-     */
-    private fun ioFrame(o: JSONObject): String {
-        fun b(k: String) = if (o.optBoolean(k, false)) 1 else 0
-        val press10 = Math.round(o.optDouble("press", 0.0) * 10).toInt()
-        return "OV+EV=IO,%d,%d,%d,%d,%d,%d,%d,%d,%d\r\n".format(
-            b("pump"), b("heat"), b("in_valve"), b("out_valve"),
-            Math.round(o.optDouble("temp", 0.0)).toInt(),
-            press10,
-            Math.round(o.optDouble("level", 0.0)).toInt(),
-            Math.round(o.optDouble("gas", 0.0)).toInt(),
-            o.optInt("alarm", 0),
         )
     }
 
@@ -187,6 +166,69 @@ class GatewayCore(
                 }
             }
         }
+    }
+
+    // ────────────────── /sync 处理（LinkServer 线程）──────────────────
+    /**
+     * 电脑来同步一次：上报工况 + 回填结果 + 领取指令。
+     * 返回要下发的指令 JSON 数组字符串。
+     *
+     * ⚠️ 这个方法在 LinkServer 的连接线程里执行，不能碰 UI；
+     *    发给手表的帧是串口写操作，跨线程安全。
+     */
+    fun onSync(status: JSONObject, results: JSONArray): String {
+        val wasAlive = lastSyncAt > 0 && System.currentTimeMillis() - lastSyncAt < SYNC_ALIVE_MS
+        lastSyncAt = System.currentTimeMillis()
+
+        // ① 工况 → 手表
+        if (status.length() > 0) {
+            lastStatus = status
+            send(ioFrame(status))
+        }
+
+        // ② 指令结果 → 回执手表
+        for (i in 0 until results.length()) {
+            val r = results.optJSONObject(i) ?: continue
+            val cid = r.optInt("id", -1)
+            val ok = r.optBoolean("ok", false)
+            val text = r.optString("text", "")
+            val p = synchronized(lock) {
+                val hit = pending.firstOrNull { it.cmdId == cid }
+                if (hit != null) pending.remove(hit)
+                hit
+            }
+            if (p != null) {
+                send(OvProtocol.ack(p.watchReqId, ok, text))
+                log((if (ok) "→ OK " else "→ ERR ") + text)
+            }
+        }
+
+        // ③ 取待下发指令
+        val out = JSONArray()
+        synchronized(lock) {
+            for (p in pending) {
+                out.put(JSONObject().put("id", p.cmdId).put("action", p.action))
+            }
+        }
+
+        if (!wasAlive) log("设备已同步（链路建立）")
+        return out.toString()
+    }
+
+    /**
+     * 工况帧：OV+EV=IO,<泵>,<加热>,<进气>,<排气>,<温度>,<压力×10>,<液位>,<气体>,<报警>
+     * 例：OV+EV=IO,1,0,1,0,68,24,55,12,0
+     */
+    private fun ioFrame(o: JSONObject): String {
+        fun b(k: String) = if (o.optBoolean(k, false)) 1 else 0
+        return "OV+EV=IO,%d,%d,%d,%d,%d,%d,%d,%d,%d\r\n".format(
+            b("pump"), b("heat"), b("in_valve"), b("out_valve"),
+            Math.round(o.optDouble("temp", 0.0)).toInt(),
+            Math.round(o.optDouble("press", 0.0) * 10).toInt(),
+            Math.round(o.optDouble("level", 0.0)).toInt(),
+            Math.round(o.optDouble("gas", 0.0)).toInt(),
+            o.optInt("alarm", 0),
+        )
     }
 
     // ── 收到手表一行 ──────────────────────────────────────
@@ -224,25 +266,19 @@ class GatewayCore(
 
         log("← #$id $code${if (frame.arg.isNotEmpty()) " ${frame.arg}" else ""}")
 
-        // 工业动作 → 仿真器
+        // 工业动作 → 排队等设备来领
         val action = industrialAction(code)
         if (action != null) {
-            if (sim == null) {
-                send(OvProtocol.ack(id, false, "未配置仿真器地址"))
-                log("→ ERR 未配置仿真器地址")
-                return
+            val cid = synchronized(lock) {
+                val c = nextCmdId++
+                pending.add(Pending(c, id, action, System.currentTimeMillis()))
+                c
             }
-            sim.cmd(action) { ok, text ->
-                handler.post {
-                    if (ok) pollStatus()          // 立刻刷新一次工况
-                    send(OvProtocol.ack(id, ok, text))
-                    log((if (ok) "→ OK " else "→ ERR ") + text)
-                }
-            }
+            log("→ 排队 #$cid $action（等设备领取）")
             return
         }
 
-        // 本地动作（状态查询、AI 兜底占位）
+        // 本地动作（状态查询等）
         val local = actions.run(code)
         if (local == null) {
             send(OvProtocol.ack(id, false, "不支持的动作 $code"))
@@ -253,7 +289,7 @@ class GatewayCore(
         log("→ OK $local")
     }
 
-    /** 手表动作码 → 仿真器动作名；不认识的返回 null */
+    /** 手表动作码 → 设备动作名；按当前工况取反实现"启/停" */
     private fun industrialAction(code: String): String? {
         val s = lastStatus
         return when (code) {
@@ -267,13 +303,20 @@ class GatewayCore(
         }
     }
 
+    /** 设备最近一次同步距今多久（毫秒）；从未同步返回 -1 */
+    fun sinceSync(): Long {
+        val t = lastSyncAt
+        return if (t == 0L) -1 else System.currentTimeMillis() - t
+    }
+
     /** 给界面用的工况摘要 */
     fun statusText(): String {
-        val s = lastStatus ?: return "仿真器未连接"
+        val s = lastStatus ?: return "等待设备同步…"
+        val alarm = s.optString("alarm_text")
         return "%.1f℃ %.2fMPa 液位%.0f%% 气体%.0fppm%s".format(
             s.optDouble("temp"), s.optDouble("press"),
             s.optDouble("level"), s.optDouble("gas"),
-            s.optString("alarm_text").let { if (it.isEmpty()) "" else " · 报警:$it" },
+            if (alarm.isEmpty()) "" else " · 报警:$alarm",
         )
     }
 }

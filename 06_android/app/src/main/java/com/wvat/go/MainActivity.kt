@@ -99,11 +99,6 @@ class MainActivity : Activity() {
         root.addView(btnRow)
 
         root.addView(Button(this).apply {
-            text = "设置仿真器地址"
-            setOnClickListener { editSimUrl() }
-        })
-
-        root.addView(Button(this).apply {
             text = "清空日志"
             setOnClickListener {
                 logLines.clear()
@@ -139,32 +134,9 @@ class MainActivity : Activity() {
 
     private fun buildInfoText(lastDev: String): String {
         val dev = if (lastDev.isNotEmpty()) "上次连接 $lastDev" else "尚未连接过设备"
-        return "城市 ${Settings.cityName()} · $dev\n仿真器 ${Settings.simUrl()}"
+        return "城市 ${Settings.cityName()} · $dev\n同步端口 ${Settings.syncPort()}（电脑连这个端口）"
     }
 
-    /** 编辑工业仿真器地址（手机与电脑要在同一局域网）*/
-    private fun editSimUrl() {
-        val input = android.widget.EditText(this).apply {
-            setText(Settings.simUrl())
-            setSelection(text.length)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("工业仿真器地址")
-            .setMessage("填电脑的局域网地址，例如 http://192.168.1.5:8710\\n（电脑上先运行 07_simulator\\start_sim.cmd）")
-            .setView(input)
-            .setPositiveButton("保存") { _, _ ->
-                val u = input.text.toString().trim().trimEnd('/')
-                if (!u.startsWith("http")) {
-                    appendLog("地址要以 http:// 开头")
-                    return@setPositiveButton
-                }
-                Settings.saveSimUrl(u)
-                infoView.text = buildInfoText(Settings.lastDeviceName())
-                appendLog("仿真器地址已改为 $u（下次连接生效）")
-            }
-            .setNegativeButton("取消", null)
-            .show()
-    }
 
     private fun updateConnectButton() {
         connectBtn.text = if (Gateway.isConnected()) "断开" else "连接手表"
