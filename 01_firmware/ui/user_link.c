@@ -75,6 +75,11 @@ static volatile int  s_io_temp = 0, s_io_press10 = 0, s_io_level = 0, s_io_gas =
 static volatile int  s_io_alarm = 0;
 static volatile unsigned long s_io_last_ms = 0;
 
+/* AI 预警信箱：OV+EV=AI,<kind>,<val> */
+static volatile int  s_ai_kind = 0;
+static volatile int  s_ai_val  = 0;
+static volatile unsigned long s_ai_ms = 0;
+
 /* 链路活跃时间戳（tick）：用来点亮主界面右上角的链路指示
  *   U = USB 在线（青色） / B = 蓝牙在线（蓝色） / 灰点 = 都没数据
  * 只要某个口收到过字节就刷新它，界面那边由 30ms 定时器判断是否超时。 */
@@ -185,6 +190,9 @@ void link_get_io(link_io_t *out)
     out->gas      = s_io_gas;
     out->alarm    = s_io_alarm;
     out->last_ms  = s_io_last_ms;
+    out->ai_kind  = s_ai_kind;
+    out->ai_val   = s_ai_val;
+    out->ai_ms    = s_ai_ms;
 }
 
 int link_active_kind(void)
@@ -348,6 +356,17 @@ static void link_parse_line(char *line)
             s_io_alarm = al;
             s_io_last_ms = HAL_GetTick();
             s_io_ready = true;
+        }
+        return;
+    }
+
+    /* AI 预警：OV+EV=AI,<kind>,<val>（手机端趋势预测的结果）*/
+    if (strncmp(line, "OV+EV=AI,", 9) == 0) {
+        int k, v;
+        if (sscanf(line + 9, "%d,%d", &k, &v) == 2) {
+            s_ai_kind = k;
+            s_ai_val  = v;
+            s_ai_ms   = HAL_GetTick();
         }
         return;
     }

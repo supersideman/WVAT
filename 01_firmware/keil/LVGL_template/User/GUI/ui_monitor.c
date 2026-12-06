@@ -47,6 +47,7 @@ LV_FONT_DECLARE(lv_font_cn_14);
 #define M_ALARM_H     30
 #define M_ACT_Y       150    /* 执行器状态 */
 #define M_WX_Y        172    /* 天气 */
+#define M_AI_Y        192    /* AI 预警 */
 
 #define M_STALE_MS    5000UL /* 超过这么久没新工况就算失去监控 */
 
@@ -60,6 +61,7 @@ static lv_obj_t *s_lbl_level = NULL;
 static lv_obj_t *s_lbl_gas   = NULL;
 static lv_obj_t *s_lbl_act   = NULL;
 static lv_obj_t *s_lbl_wx    = NULL;
+static lv_obj_t *s_lbl_ai    = NULL;
 static lv_obj_t *s_alarm_bar = NULL;
 static lv_obj_t *s_lbl_alarm = NULL;
 static lv_timer_t *s_timer   = NULL;
@@ -180,6 +182,29 @@ static void refresh_cb(lv_timer_t *t)
     } else {
         lv_label_set_text(s_lbl_wx, "");
     }
+
+    /* ── AI 预警 ──
+     * 这是"人在回路"的体现：手机算趋势，手表只把结论摆出来，
+     * 决策（要不要停加热）仍然由人做。 */
+    if (s_lbl_ai) {
+        bool ai_ok = (io.ai_ms != 0) && (now - io.ai_ms < 15000UL);
+        if (ai_ok && io.ai_kind == 1) {
+            char ai[40];
+            int sec = io.ai_val > 0 ? io.ai_val : 0;
+            if (sec >= 60) {
+                snprintf(ai, sizeof(ai), "预警 约%d分钟后超温", (sec + 59) / 60);
+            } else {
+                snprintf(ai, sizeof(ai), "预警 %d秒后超温", sec);
+            }
+            lv_obj_set_style_text_color(s_lbl_ai, COL(UI_C_WARN), 0);
+            lv_label_set_text(s_lbl_ai, ai);
+        } else if (ai_ok && io.ai_kind == 2) {
+            lv_obj_set_style_text_color(s_lbl_ai, COL(UI_C_INFO), 0);
+            lv_label_set_text(s_lbl_ai, "AI 建议：注意工况");
+        } else {
+            lv_label_set_text(s_lbl_ai, "");
+        }
+    }
 }
 
 /* ───────────────── 手势 ───────────────── */
@@ -266,6 +291,10 @@ static void build(void)
     /* 天气 */
     s_lbl_wx = mlabel(s_scr, 0, M_WX_Y, UI_W, &lv_font_cn_14,
                       UI_C_DIM, LV_TEXT_ALIGN_CENTER, "");
+
+    /* AI 预警（手机端趋势预测；超过 15 秒没更新就当作过期）*/
+    s_lbl_ai = mlabel(s_scr, 0, M_AI_Y, UI_W, &lv_font_cn_14,
+                      UI_C_WARN, LV_TEXT_ALIGN_CENTER, "");
 
     /* 底部页面条：三个圆点（本页在最左）+ 右侧 ">" */
     lv_obj_t *bar = mbox(s_scr, 0, UI_PAGEBAR_Y, UI_W, UI_PAGEBAR_H, 0,

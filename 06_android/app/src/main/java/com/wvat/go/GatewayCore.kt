@@ -40,6 +40,9 @@ class GatewayCore(
         private const val DEDUP_WINDOW = 8
         private const val CMD_TIMEOUT_MS = 10_000L   // 设备 10 秒不领指令就作废
         private const val SYNC_ALIVE_MS = 5_000L     // 设备多久没同步算失联
+        private const val TEMP_LIMIT = 85.0          // 与仿真器阈值一致（趋势预测用）
+        private const val LEVEL_MIN = 8.0            // 干烧保护下限（与仿真器一致）
+        private const val AI_MIN_INTERVAL_MS = 3_000L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -66,6 +69,12 @@ class GatewayCore(
     private val lock = Any()
     private val pending = mutableListOf<Pending>()
     private var nextCmdId = 1
+
+    // ── AI 辅助层（哨兵）：工况采样，用于趋势预测 ──────────────
+    private class Sample(val t: Long, val temp: Double, val level: Double)
+    private val samples = ArrayDeque<Sample>()
+    private var lastAiSent = 0L
+    private var lastAiSec = -1
 
     val isRunning: Boolean get() = running
 
@@ -184,6 +193,7 @@ class GatewayCore(
         if (status.length() > 0) {
             lastStatus = status
             send(ioFrame(status))
+            updateTrend(status)          // AI 哨兵：采样 + 趋势预测
         }
 
         // ② 指令结果 → 回执手表
@@ -231,6 +241,79 @@ class GatewayCore(
         )
     }
 
+    // ────────────────── AI 辅助层 ──────────────────
+    //
+    // 两个角色（见 04_docs/工业场景设计.md）：
+    //   · 哨兵：平时盯趋势，提前喊"还有 N 秒超温"（这里）
+    //   · 参谋：指令下发前做联锁预检，明显违规的直接拦下并说明原因（preCheck）
+    //
+    // 原则：AI 只给结论和建议，**决策权始终在人**。
+    // 所以手表上只显示"预警 约3分钟后超温"，要不要停加热仍由人按。
+
+    private fun updateTrend(o: JSONObject) {
+        val now = System.currentTimeMillis()
+        synchronized(lock) {
+            samples.addLast(Sample(now, o.optDouble("temp", 0.0), o.optDouble("level", 0.0)))
+            while (samples.size > 40) samples.removeFirst()
+        }
+        val sec = etaTempSeconds()
+        if (sec != lastAiSec && now - lastAiSent > AI_MIN_INTERVAL_MS) {
+            lastAiSec = sec
+            lastAiSent = now
+            if (sec > 0) {
+                send("OV+EV=AI,1,$sec\r\n")
+                log("→ AI 预警：预计 $sec 秒后超温")
+            }
+        }
+    }
+
+    /**
+     * 用最近约 20~40 秒的采样做最小二乘拟合，估计还有多少秒到 85℃。
+     *
+     * 为什么用"斜率外推"而不是模型/神经网络：
+     *   ① 完全可解释——"依据：近 20 秒温度斜率 1.8℃/s"，人可以直接判断它对不对；
+     *   ② 无需训练数据、无需算力，手机上几十毫秒算完；
+     *   ③ 工业现场的升温过程本来就近似线性，够用。
+     * 返回 -1 表示"不预警"（没在升温 / 采样不足 / 已经超限）。
+     */
+    private fun etaTempSeconds(): Int {
+        val snap = synchronized(lock) { samples.toList() }
+        if (snap.size < 10) return -1
+
+        val t0 = snap.first().t
+        val xs = DoubleArray(snap.size) { (snap[it].t - t0) / 1000.0 }
+        val ys = DoubleArray(snap.size) { snap[it].temp }
+        val n = xs.size.toDouble()
+        val mx = xs.sum() / n
+        val my = ys.sum() / n
+        var num = 0.0
+        var den = 0.0
+        for (i in xs.indices) {
+            num += (xs[i] - mx) * (ys[i] - my)
+            den += (xs[i] - mx) * (xs[i] - mx)
+        }
+        if (den < 1e-6) return -1
+        val slope = num / den                     // ℃/s
+        if (slope < 0.02) return -1               // 没在升温，就不用吓人
+        val cur = ys.last()
+        if (cur >= TEMP_LIMIT) return 0
+        val eta = ((TEMP_LIMIT - cur) / slope).toInt()
+        return if (eta in 1..1800) eta else -1
+    }
+
+    /** 联锁预检：明显违规的指令不发往设备，直接回执原因 */
+    private fun preCheck(code: String): String? {
+        val s = lastStatus ?: return null
+        val level = s.optDouble("level", 100.0)
+        if (code == "A22" && !s.optBoolean("heat", false) && level < LEVEL_MIN) {
+            return "液位 %.0f%% 低于 8%% 安全下限，拒绝加热（干烧风险）".format(level)
+        }
+        if (code == "A21" && !s.optBoolean("pump", false) && level < 5.0) {
+            return "液位 %.0f%% 过低，禁止启动泵".format(level)
+        }
+        return null
+    }
+
     // ── 收到手表一行 ──────────────────────────────────────
     fun onLine(line: String) {
         val frame = OvProtocol.parse(line)
@@ -266,9 +349,15 @@ class GatewayCore(
 
         log("← #$id $code${if (frame.arg.isNotEmpty()) " ${frame.arg}" else ""}")
 
-        // 工业动作 → 排队等设备来领
+        // 工业动作 → 先过联锁预检，再排队等设备来领
         val action = industrialAction(code)
         if (action != null) {
+            val deny = preCheck(code)
+            if (deny != null) {
+                send(OvProtocol.ack(id, false, deny))
+                log("→ 拒绝 $code：$deny")
+                return
+            }
             val cid = synchronized(lock) {
                 val c = nextCmdId++
                 pending.add(Pending(c, id, action, System.currentTimeMillis()))
