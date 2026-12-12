@@ -73,16 +73,19 @@ class LinkServer(
             sock.soTimeout = 3000
             val input = BufferedInputStream(sock.getInputStream())
 
-            // ── 读请求头（直到空行）──
+            // ── 读请求头（直到**空行** "\r\n\r\n"）──
+            // 踩过的坑：最初写成"遇到第一个 \r\n 就停"，结果只读到请求行，
+            // Content-Length 永远拿不到 → body 为空 → 手机看工况永远是空的，
+            // 表现是"设备已同步"但一帧 OV+EV=IO 都发不出去。
             val header = StringBuilder()
-            var prev = -1
             while (true) {
                 val b = input.read()
                 if (b < 0) return
                 header.append(b.toChar())
-                if (prev == '\r'.code && b == '\n'.code) break
-                prev = b
-                if (header.length > 8192) return       // 防御异常长的头
+                val n = header.length
+                if (n >= 4 && header[n - 4] == '\r' && header[n - 3] == '\n' &&
+                    header[n - 2] == '\r' && header[n - 1] == '\n') break
+                if (n > 8192) return       // 防御异常长的头
             }
 
             val lines = header.toString().split("\r\n")
