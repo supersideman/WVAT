@@ -30,7 +30,7 @@ echo.
 echo [2/4] remote:
 git remote -v
 echo.
-echo [3/4] pushing main branch (95 commits) ...
+echo [3/4] pushing main branch (all local commits) ...
 git push -u origin main
 if errorlevel 1 goto fail
 
@@ -42,7 +42,7 @@ if errorlevel 1 goto fail
 echo.
 echo ================================================
 echo   DONE. Open: https://github.com/supersideman/WVAT
-echo   Expect: 95 commits, 10 tags
+echo   Expect: every local commit + every tag
 echo ================================================
 echo.
 pause
