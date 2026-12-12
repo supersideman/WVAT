@@ -23,8 +23,8 @@ import java.util.Calendar
  *   ⑤ 回执   /sync 里带来的 results → 转 OV+AR 回手表
  *   ⑥ 天气   每 5 分钟（日期页用，保留）
  *
- * 动作码映射：A21 泵 / A22 加热 / A23 进气阀 / A24 查询 / A25 报警确认 /
- *             A26 复位 / A99 急停
+ * 动作码映射：A21 循环泵 / A22 加热 / A23 进气阀 / A24 查询 / A25 报警确认 /
+ *             A26 复位 / A27 排气阀 / A99 急停
  */
 class GatewayCore(
     private val send: (String) -> Boolean,
@@ -403,6 +403,8 @@ class GatewayCore(
             "A21" -> if (s?.optBoolean("pump", false) == true) "pump_off" else "pump_on"
             "A22" -> if (s?.optBoolean("heat", false) == true) "heat_off" else "heat_on"
             "A23" -> if (s?.optBoolean("in_valve", false) == true) "in_close" else "in_open"
+            // 排气阀：设备侧一直有 out_open/out_close，手表上 2026-12-12 才补入口
+            "A27" -> if (s?.optBoolean("out_valve", false) == true) "out_close" else "out_open"
             "A25" -> "ack"
             "A26" -> "reset"
             "A99" -> "estop"
