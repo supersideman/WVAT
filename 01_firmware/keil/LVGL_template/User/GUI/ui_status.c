@@ -17,7 +17,9 @@ static lv_obj_t *s_prev_scr = NULL;   /* 进入前的界面，用于返回 */
 static bool     s_visible  = false;
 static uint32_t s_tick     = 0;       /* 进入当前状态的时间戳 */
 static uint32_t s_hold_ms  = 0;       /* 0 = 一直停留（录音中）；>0 = 到点自动返回 */
-static lv_timer_t *s_timer = NULL;
+/* 定时器句柄原来存在 s_timer 里，但没人读它（只在创建时赋值）→ ARMCC 报
+ * #550-D "set but never used"。本页是"进一次建一次、不暂停"的用法，
+ * 句柄确实用不上，直接不存。 */
 
 /* ───────────────── 工具 ───────────────── */
 
@@ -123,7 +125,7 @@ static void ensure_screen(void)
     lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, 0);
     lv_obj_clear_flag(s_scr, LV_OBJ_FLAG_SCROLLABLE);
 
-    s_timer = lv_timer_create(status_timer_cb, 100, NULL);
+    lv_timer_create(status_timer_cb, 100, NULL);   /* 句柄不用存，见文件头说明 */
 }
 
 /** 进入状态页（第一次进入时记住来源界面） */

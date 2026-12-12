@@ -360,6 +360,51 @@ static void ic_stop(lv_obj_t *p, int cx, int cy, int s, uint32_t c)
     put(p, cx - q / 2, cy - q / 2, q, q, (s * 6) / 100, c);
 }
 
+/** 复位：电源符 ⏻ —— 环 + 顶部缺口 + 竖杆
+ *
+ * 为什么不像个"回转箭头"：抽屉左上角那个"返回"就是箭头，
+ * 复位原来也借 UI_ICON_BACK，两个格子长得一模一样 →
+ * 真机上用户按了返回键，A26 一次都没发出去（2026-12-12 现场踩到）。
+ * 电源符和箭头没有任何相似之处，误按概率基本为零。 */
+static void ic_reset(lv_obj_t *p, int cx, int cy, int s, uint32_t c)
+{
+    int r   = (s * 32) / 100;
+    int w   = (s * 9) / 100;  if (w < 2) w = 2;
+    int gap = (s * 26) / 100;                 /* 顶部缺口宽 */
+
+    ring(p, cx, cy, r, w, c);
+    /* 用卡片底色在环顶部盖一道缺口（和月牙/叶轮同一手法）*/
+    put(p, cx - gap / 2, cy - r, gap, w + 2, 0, UI_C_CARD);
+    /* 竖杆：从缺口里往下伸到圆心附近 */
+    put(p, cx - w / 2, cy - r + 1, w, r - (s * 4) / 100, w / 2, c);
+}
+
+/** 排气：管口 + 向上的箭头（气体往外/往上走）
+ *
+ * 进气阀用蝶形阀图标，排气阀必须一眼能区分——所以换"介质流向"的表达。
+ * ⚠️ 比例踩过一次：三角压得太低会把下面的竖管整个盖住，
+ *    画出来像一座"塔"而不是箭头。现在三角上移、竖管露出 4~6px。 */
+static void ic_exhaust(lv_obj_t *p, int cx, int cy, int s, uint32_t c)
+{
+    int w = (s * 8) / 100;  if (w < 2) w = 2;
+    int base_w = (s * 46) / 100;
+
+    /* 向上的阶梯三角（LVGL 没有填充三角图元，沿用台阶法）
+     * 28px 图标下：宽约 14、高约 12 */
+    int band  = (s * 11) / 100; if (band < 2) band = 2;
+    int stepw = (s * 7) / 100;  if (stepw < 2) stepw = 2;
+    int top   = cy - (s * 38) / 100;
+    for (int i = 0; i < 4; i++) {
+        int ww = stepw * (2 * i + 1);          /* 越往下越宽 → 收成尖在上 */
+        put(p, cx - ww / 2, top + i * band, ww, band, 0, c);
+    }
+
+    /* 竖管：从三角底下接下来，必须露出来（否则就成了塔）*/
+    put(p, cx - w / 2, top + 4 * band - 1, w, (s * 20) / 100, 0, c);
+    /* 管口横条 */
+    put(p, cx - base_w / 2, cy + (s * 20) / 100, base_w, w, 0, c);
+}
+
 void ui_icon_draw(lv_obj_t *parent, ui_icon_t kind, int cx, int cy, int size,
                   uint32_t color)
 {
@@ -377,6 +422,18 @@ void ui_icon_draw(lv_obj_t *parent, ui_icon_t kind, int cx, int cy, int size,
     case UI_ICON_OK:     ic_ok(parent, cx, cy, size, color);     break;
     case UI_ICON_CROSS:  ic_cross(parent, cx, cy, size, color);  break;
     case UI_ICON_BACK:   ic_back(parent, cx, cy, size, color);   break;
+    /* ── 工业图标 ──
+     * ⚠️ 下面四个函数 11-30 就写好了，但**没挂进这个 switch**，
+     *    于是主界面"泵/加热"、抽屉"急停/进气阀"的格子在真机上是空白的。
+     *    和 user_link.c 的 link_code_of() 漏 case 是同一个错误模式：
+     *    加枚举 → 写了绘制函数 → 忘了加 dispatch。
+     *    以后加图标，先加 case 再写函数。 */
+    case UI_ICON_PUMP:    ic_pump(parent, cx, cy, size, color);    break;
+    case UI_ICON_HEAT:    ic_heat(parent, cx, cy, size, color);    break;
+    case UI_ICON_VALVE:   ic_valve(parent, cx, cy, size, color);   break;
+    case UI_ICON_STOP:    ic_stop(parent, cx, cy, size, color);    break;
+    case UI_ICON_RESET:   ic_reset(parent, cx, cy, size, color);   break;
+    case UI_ICON_EXHAUST: ic_exhaust(parent, cx, cy, size, color); break;
     default: break;
     }
 }

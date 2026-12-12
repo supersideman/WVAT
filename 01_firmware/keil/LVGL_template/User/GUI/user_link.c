@@ -232,6 +232,12 @@ const char *link_code_of(ui_icon_t kind)
     case UI_ICON_VALVE:  return "A23";   /* 进气阀 开/关 */
     case UI_ICON_STOP:   return "A99";   /* 急停 */
 
+    /* 2026-12-12 补：复位与排气阀
+     * 复位原来复用 UI_ICON_BACK，界面上和"返回"同形，真机上按错过；
+     * 排气阀是新入口，设备侧 out_open/out_close 早就有了。 */
+    case UI_ICON_RESET:   return "A26";   /* 复位 */
+    case UI_ICON_EXHAUST: return "A27";   /* 排气阀 开/关 */
+
     default:             return "A24";
     }
 }

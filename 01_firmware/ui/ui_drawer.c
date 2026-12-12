@@ -178,14 +178,26 @@ typedef struct {
     uint32_t  color;
 } drw_item_t;
 
-/* 6 个拓展指令（主界面已占用 A01 播放/暂停、A02 下一首）*/
+/* 6 个拓展指令（主界面已占用 A21 循环泵、A22 加热）
+ *
+ * 排布按"安全 → 阀 → 查询"分组：
+ *   第 1 行：急停 / 报警确认 / 复位
+ *   第 2 行：进气阀 / 查询工况 / 排气阀
+ *
+ * 两处改动（2026-12-12，都是真机上暴露出来的）：
+ *   1) 复位原来用 UI_ICON_BACK（←），和抽屉左上角的返回键**同形** →
+ *      现场按了返回，A26 一次都没发出去。换成 UI_ICON_RESET（电源符）。
+ *   2) 补上排气阀 A27。设备侧一直有 out_open/out_close，但界面上没入口，
+ *      气体一旦超标就再也降不下来（实测 78ppm 卡死）。
+ *      挤掉的是原来第 6 格的"语音"——主界面那个大麦克风按钮已经够用，
+ *      抽屉里这一格是重复入口。 */
 static const drw_item_t k_items[6] = {
-    { UI_ICON_STOP,   UI_C_DANGER },   /* A99 急停     */
-    { UI_ICON_OK,     UI_C_TEXT   },   /* A25 报警确认 */
-    { UI_ICON_BACK,   UI_C_TEXT   },   /* A26 复位     */
-    { UI_ICON_VALVE,  UI_C_TEXT   },   /* A23 进气阀   */
-    { UI_ICON_LIST,   UI_C_TEXT   },   /* A24 查询工况 */
-    { UI_ICON_MIC,    UI_C_ACCENT },   /* A08 语音     */
+    { UI_ICON_STOP,    UI_C_DANGER },   /* A99 急停     */
+    { UI_ICON_OK,      UI_C_TEXT   },   /* A25 报警确认 */
+    { UI_ICON_RESET,   UI_C_TEXT   },   /* A26 复位     */
+    { UI_ICON_VALVE,   UI_C_TEXT   },   /* A23 进气阀   */
+    { UI_ICON_LIST,    UI_C_TEXT   },   /* A24 查询工况 */
+    { UI_ICON_EXHAUST, UI_C_ACCENT },   /* A27 排气阀   */
 };
 
 lv_obj_t *ui_drawer_create(void)

@@ -38,7 +38,8 @@ static uint32_t    s_tick = 0;
 static uint32_t    s_rand = 12345;
 
 static char s_text[96] = {0};            /* 当前转写文字 */
-static lv_timer_t *s_timer = NULL;
+/* 定时器句柄原来存在 s_timer 里，但只在创建时赋值、从不读取 →
+ * ARMCC 报 #550-D "set but never used"。本页不做暂停/恢复，用不上。 */
 
 /* ───────────────── 工具 ───────────────── */
 
@@ -338,7 +339,7 @@ static void build_screen(void)
     lv_obj_set_style_bg_color(ok, COL(UI_C_PRESSED), LV_STATE_PRESSED);
     lv_obj_add_event_cb(ok, on_ok_clicked, LV_EVENT_CLICKED, NULL);
 
-    s_timer = lv_timer_create(rec_timer_cb, 100, NULL);
+    lv_timer_create(rec_timer_cb, 100, NULL);      /* 句柄不用存：本页只建不暂停 */
 }
 
 /* ───────────────── 对外接口 ───────────────── */

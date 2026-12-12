@@ -24,7 +24,10 @@ from PIL import Image, ImageDraw, ImageFont
 GB1_RANGES = [(0xB0, 0xA1, 0xD7, 0xF9)]
 
 # 中文标点与符号（GB2312 的 A1/A3 区常用部分）
-PUNCT = "，。、；：？！“”‘’（）《》…—·"
+# ℃(U+2103) 和 →(U+2192) 不在 GB2312 一级汉字里，必须显式补：
+#   少了它们，监控页表头「温度 」空一格，仿真器回执「（25 目标 85）」
+#   中间也是空的——看着像固件 bug，其实是字库缺字（2026-12-12 踩过）。
+PUNCT = "，。、；：？！“”‘’（）《》…—·℃→"
 
 
 def build_charset(kind: str, with_ascii: bool) -> list[str]:
