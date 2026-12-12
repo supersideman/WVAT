@@ -223,6 +223,15 @@ const char *link_code_of(ui_icon_t kind)
     case UI_ICON_LIST:   return "A24";   /* 查询工况（工业）*/
     case UI_ICON_GRID:   return "A24";   /* 兼容：主界面「更多」格 */
     case UI_ICON_MIC:    return "A08";   /* 语音（待接） */
+
+    /* 工业图标（2026-11-30 新增的枚举）——漏了这三行会让主界面三个格子
+     * 全部落到 default 发 A24，表现是"按什么都在查工况"。
+     * 这是转向工业后最容易漏的一处：枚举加了，switch 没加。 */
+    case UI_ICON_PUMP:   return "A21";   /* 循环泵 启/停 */
+    case UI_ICON_HEAT:   return "A22";   /* 加热器 启/停 */
+    case UI_ICON_VALVE:  return "A23";   /* 进气阀 开/关 */
+    case UI_ICON_STOP:   return "A99";   /* 急停 */
+
     default:             return "A24";
     }
 }

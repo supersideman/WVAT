@@ -677,7 +677,6 @@
               <FileType>1</FileType>
               <FilePath>..\User\GUI\ui_monitor.c</FilePath>
             </File>
-            
             <File>
               <FileName>ui_settings.c</FileName>
               <FileType>1</FileType>
