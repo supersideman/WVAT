@@ -43,6 +43,7 @@ class GatewayCore(
         private const val TEMP_LIMIT = 85.0          // 与仿真器阈值一致（趋势预测用）
         private const val LEVEL_MIN = 8.0            // 干烧保护下限（与仿真器一致）
         private const val AI_MIN_INTERVAL_MS = 3_000L
+        private const val IO_INTERVAL_MS = 1_000L    // 工况帧限速：1 秒一帧
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -73,6 +74,7 @@ class GatewayCore(
     // ── AI 辅助层（哨兵）：工况采样，用于趋势预测 ──────────────
     private class Sample(val t: Long, val temp: Double, val level: Double)
     private val samples = ArrayDeque<Sample>()
+    private var lastIoSent = 0L
     private var lastAiSent = 0L
     private var lastAiSec = -1
 
@@ -84,6 +86,7 @@ class GatewayCore(
         lastTimeSync = 0L
         lastPing = 0L
         lastWx = 0L
+        lastIoSent = 0L
         missedPong = 0
         sawDevice = false
         lastReqId = 0
@@ -189,10 +192,17 @@ class GatewayCore(
         val wasAlive = lastSyncAt > 0 && System.currentTimeMillis() - lastSyncAt < SYNC_ALIVE_MS
         lastSyncAt = System.currentTimeMillis()
 
-        // ① 工况 → 手表
+        // ① 工况 → 手表（**限速 1 秒一帧**）
+        //    曾经每收到一次 /sync（200ms）就发一帧，等于 5 帧/秒。
+        //    9600 波特率虽然吃得下，但 HC-05 在持续小包流下出现过
+        //    "read failed, socket might closed" 掉线，且手表端也没必要看这么快。
         if (status.length() > 0) {
             lastStatus = status
-            send(ioFrame(status))
+            val now = System.currentTimeMillis()
+            if (now - lastIoSent >= IO_INTERVAL_MS) {
+                lastIoSent = now
+                send(ioFrame(status))
+            }
             updateTrend(status)          // AI 哨兵：采样 + 趋势预测
         }
 
@@ -367,7 +377,15 @@ class GatewayCore(
             return
         }
 
-        // 本地动作（状态查询等）
+        // A24 查询工况：回答现场数据（不再是手机音量/天气——那是消费电子时代的遗留）
+        if (code == "A24") {
+            val txt = statusText()
+            send(OvProtocol.ack(id, true, txt))
+            log("→ OK $txt")
+            return
+        }
+
+        // 其余本地动作
         val local = actions.run(code)
         if (local == null) {
             send(OvProtocol.ack(id, false, "不支持的动作 $code"))
