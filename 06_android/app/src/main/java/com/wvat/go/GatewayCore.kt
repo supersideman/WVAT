@@ -22,6 +22,7 @@ import java.util.Calendar
  *   ④ 工况   /sync 里带来的 status → 转 OV+EV=IO 推给手表
  *   ⑤ 回执   /sync 里带来的 results → 转 OV+AR 回手表
  *   ⑥ 天气   每 5 分钟（日期页用，保留）
+ *   ⑦ 参谋   高风险启动类动作 → 先回 OV+AP 提案，人点了确认（,OK）才下发
  *
  * 动作码映射：A21 循环泵 / A22 加热 / A23 进气阀 / A24 查询 / A25 报警确认 /
  *             A26 复位 / A27 排气阀 / A99 急停
@@ -39,6 +40,7 @@ class GatewayCore(
         private const val MAX_MISSED_PONG = 3
         private const val DEDUP_WINDOW = 8
         private const val CMD_TIMEOUT_MS = 10_000L   // 设备 10 秒不领指令就作废
+        private const val PROPOSAL_TIMEOUT_MS = 20_000L // 确认卡 20 秒没人理就作废
         private const val SYNC_ALIVE_MS = 5_000L     // 设备多久没同步算失联
         private const val TEMP_LIMIT = 85.0          // 与仿真器阈值一致（趋势预测用）
         private const val LEVEL_MIN = 8.0            // 干烧保护下限（与仿真器一致）
@@ -67,8 +69,16 @@ class GatewayCore(
     /** 待设备领取的指令 */
     private class Pending(val cmdId: Int, val watchReqId: Int, val action: String, val at: Long)
 
+    /**
+     * 已下发但**等人拍板**的提案（人在回路）。
+     * 按动作码归档：同一动作同时只可能有一张卡在手表上，
+     * 用 code 当 key 比用 id 稳（手表的确认帧用的是新 id）。
+     */
+    private class Proposal(val watchReqId: Int, val code: String, val at: Long)
+
     private val lock = Any()
     private val pending = mutableListOf<Pending>()
+    private val proposals = HashMap<String, Proposal>()
     private var nextCmdId = 1
 
     // ── AI 辅助层（哨兵）：工况采样，用于趋势预测 ──────────────
@@ -91,7 +101,7 @@ class GatewayCore(
         sawDevice = false
         lastReqId = 0
         seenReqIds.clear()
-        synchronized(lock) { pending.clear(); nextCmdId = 1 }
+        synchronized(lock) { pending.clear(); proposals.clear(); nextCmdId = 1 }
         handler.post(tick)
         log("网关已启动：授时 30s · 手表心跳 20s · 等设备同步")
     }
@@ -99,7 +109,7 @@ class GatewayCore(
     fun stop() {
         running = false
         handler.removeCallbacks(tick)
-        synchronized(lock) { pending.clear() }
+        synchronized(lock) { pending.clear(); proposals.clear() }
         log("网关已停止")
     }
 
@@ -140,6 +150,19 @@ class GatewayCore(
             for (p in expired) {
                 send(OvProtocol.ack(p.watchReqId, false, "设备未响应（10s 超时）"))
                 log("→ ERR #${p.watchReqId} 指令超时（${p.action}）")
+            }
+
+            // 提案超时：20 秒没人拍板就作废。
+            // 手表端自己 15 秒会自动收起并发 NO，所以正常情况下走不到这里；
+            // 这条是兜底（手表断链/复位时提案不能一直挂着占位）。
+            val staleProposals: List<Proposal>
+            synchronized(lock) {
+                staleProposals = proposals.values.filter { now - it.at > PROPOSAL_TIMEOUT_MS }
+                for (p in staleProposals) proposals.remove(p.code)
+            }
+            for (p in staleProposals) {
+                send(OvProtocol.ack(p.watchReqId, false, "确认超时（20s 未确认）"))
+                log("→ ERR #${p.watchReqId} 确认超时（${p.code}）")
             }
 
             handler.postDelayed(this, TICK_MS)
@@ -348,6 +371,15 @@ class GatewayCore(
     private fun onRequest(frame: OvProtocol.Frame) {
         val id = frame.reqId
         val code = frame.code
+        val arg = frame.arg
+
+        // ① 确认卡的表态（OV+AI=<id>,<code>,OK|NO）
+        //    必须**绕过去重表**：它是"对某个提案的答复"，是一个新意图，
+        //    不是同一条请求的重传。手表那边也确实用了新的 REQ_ID。
+        if (arg == "OK" || arg == "NO") {
+            handleVerdict(id, code, arg == "OK")
+            return
+        }
 
         if (id in seenReqIds) {
             log("↺ 忽略重复请求 #$id")
@@ -357,23 +389,33 @@ class GatewayCore(
         while (seenReqIds.size > DEDUP_WINDOW) seenReqIds.removeFirst()
         lastReqId = id
 
-        log("← #$id $code${if (frame.arg.isNotEmpty()) " ${frame.arg}" else ""}")
+        log("← #$id $code${if (arg.isNotEmpty()) " $arg" else ""}")
 
-        // 工业动作 → 先过联锁预检，再排队等设备来领
+        // ② 工业动作：守门员 → 参谋 → 直行
         val action = industrialAction(code)
         if (action != null) {
+            // ②a 硬联锁：明确违规，直接驳回并说明原因（这里不弹卡，
+            //     弹了等于把一个"就是不能干"的决定推给人去点"确认"）
             val deny = preCheck(code)
             if (deny != null) {
                 send(OvProtocol.ack(id, false, deny))
                 log("→ 拒绝 $code：$deny")
                 return
             }
-            val cid = synchronized(lock) {
-                val c = nextCmdId++
-                pending.add(Pending(c, id, action, System.currentTimeMillis()))
-                c
+
+            // ②b 参谋：能执行，但该由人拍板 → 回提案，**先不下发**
+            val prop = buildProposal(code)
+            if (prop != null) {
+                synchronized(lock) {
+                    proposals[code] = Proposal(id, code, System.currentTimeMillis())
+                }
+                send(OvProtocol.proposal(id, prop.level, prop.text))
+                log("→ 提案 $code（level ${prop.level}）：${prop.text}")
+                return
             }
-            log("→ 排队 #$cid $action（等设备领取）")
+
+            // ②c 其余动作直行
+            enqueue(id, code, action)
             return
         }
 
@@ -394,6 +436,81 @@ class GatewayCore(
         }
         send(OvProtocol.ack(id, true, local))
         log("→ OK $local")
+    }
+
+    // ────────────────── 人在回路：提案与表态 ──────────────────
+    //
+    // 「确认卡」在手机侧就三句话：
+    //   ① 能执行、但该由人拍板 → 回提案（OV+AP），**先不下发**
+    //   ② 人点确认（OV+AI=<id>,<code>,OK）→ 重新评估一遍再下发
+    //   ③ 取消 / 过期 / 复检不过 → 用回执说清楚为什么不干
+    //
+    // 为什么确认后要"重新评估"：卡挂在屏幕上的这十几秒里工况可能已经变了
+    // （液位掉了、报警升级了）。拿旧结论执行，等于把守门员绕过去了。
+
+    /** 把指令放进待领队列（设备每次 /sync 来领） */
+    private fun enqueue(watchReqId: Int, code: String, action: String) {
+        val cid = synchronized(lock) {
+            val c = nextCmdId++
+            pending.add(Pending(c, watchReqId, action, System.currentTimeMillis()))
+            c
+        }
+        log("→ 排队 #$cid $action（等设备领取）")
+    }
+
+    /** 提案内容：level + 一句话（依据 + 预计影响）*/
+    private class Prop(val level: Int, val text: String)
+
+    /**
+     * 哪些动作要人点头？
+     *   · 只有"启动 / 高风险"这一类；停止、阀、查询、报警确认都不拦。
+     *   · **急停尤其不能拦**——那是逃生动作，多一步确认就多一分危险。
+     *
+     * 没有工况（还没同步上来）时不提案：宁可直行，也不给一条编不出来的依据。
+     */
+    private fun buildProposal(code: String): Prop? {
+        val s = lastStatus ?: return null
+        return when (code) {
+            "A22" -> if (s.optBoolean("heat", false)) null
+                     else Prop(1, "液位%.0f%% %d℃，可加热；升到 %d℃ 会报超温，建议到点前停"
+                         .format(s.optDouble("level", 0.0),
+                                 Math.round(s.optDouble("temp", 0.0)).toInt(),
+                                 TEMP_LIMIT.toInt()))
+            "A21" -> if (s.optBoolean("pump", false)) null
+                     else Prop(1, "液位%.0f%% 可启动；泵会抽液并升压，注意 %.0f%% 下限"
+                         .format(s.optDouble("level", 0.0), LEVEL_MIN))
+            "A26" -> Prop(0, "将停止全部执行器、清除报警与确认状态")
+            else -> null
+        }
+    }
+
+    /** 确认卡的表态：OK 执行 / NO 取消 */
+    private fun handleVerdict(id: Int, code: String, ok: Boolean) {
+        val p = synchronized(lock) { proposals.remove(code) }
+        log("← #$id $code ${if (ok) "OK" else "NO"}（确认卡）")
+
+        if (p == null) {
+            send(OvProtocol.ack(id, false, "提案已过期，请重新操作"))
+            log("→ ERR #$id 提案已过期（$code）")
+            return
+        }
+        if (!ok) {
+            send(OvProtocol.ack(id, false, "已取消，未下发"))
+            log("→ ERR 已取消（$code）")
+            return
+        }
+        val deny = preCheck(code)          // 复检：卡挂着的时候工况可能变了
+        if (deny != null) {
+            send(OvProtocol.ack(id, false, deny))
+            log("→ 拒绝（确认后复检）$code：$deny")
+            return
+        }
+        val action = industrialAction(code)
+        if (action == null) {
+            send(OvProtocol.ack(id, false, "不支持的动作 $code"))
+            return
+        }
+        enqueue(id, code, action)
     }
 
     /** 手表动作码 → 设备动作名；按当前工况取反实现"启/停" */

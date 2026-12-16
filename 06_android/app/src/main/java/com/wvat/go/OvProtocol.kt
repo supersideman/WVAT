@@ -6,6 +6,7 @@ package com.wvat.go
  * 帧格式（都是 ASCII，以 \r\n 结尾）：
  *   手表 → App   OV+AI=<id>,<code>[,<arg>]      意图请求（A01…A08 或 T,<文字>）
  *   App → 手表   OV+AR=<id>,<OK|ERR>[,<text>]   回执
+ *   App → 手表   OV+AP=<id>,<level>,<text>      AI 参谋提案（能执行，但要人拍板）
  *   App → 手表   OV+EV=TIME,<HH:MM:SS>,<YYYY-MM-DD>   授时
  *   App → 手表   OV+EV=WX,<类别>,<温度>               天气（类别 0晴 1多云 2雨 3雪）
  *   App → 手表   OV+EV=ASR,<文字>                语音识别结果（二期）
@@ -24,8 +25,12 @@ object OvProtocol {
     const val KIND_PING = "PING"
     const val KIND_PONG = "PONG"
 
-    /** 回执文字上限（与固件 LINK_LINE_MAX 96 留出余量） */
-    const val MAX_TEXT_BYTES = 60
+    /** 回执文字上限（字节）。固件 LINK_LINE_MAX=128，
+     *  "OV+AR=255,ERR," 占 14 字节 → 正文最多 90 字节（约 30 个汉字）。*/
+    const val MAX_TEXT_BYTES = 90
+
+    /** 提案文字上限（字节）。"OV+AP=255,1," 占 13 字节，同理留余量。*/
+    const val MAX_PROPOSAL_BYTES = 90
 
     /** 解析后的一帧 */
     class Frame(val kind: String, val body: String) {
@@ -47,9 +52,28 @@ object OvProtocol {
             }
     }
 
+    /**
+     * 按 UTF-8 **字节**数截断。
+     *
+     * ⚠️ 不能用 take(n)：Kotlin 的 take 数的是**字符**，一个汉字 3 字节，
+     *    take(90) 能塞进 270 字节 → 直接顶爆手表的行缓冲，帧被截断成半句
+     *    （而且中文被砍在半个字符上，屏上是乱码）。
+     */
+    private fun clipBytes(text: String, maxBytes: Int): String {
+        val sb = StringBuilder()
+        var n = 0
+        for (ch in text) {
+            val b = ch.toString().toByteArray(Charsets.UTF_8).size
+            if (n + b > maxBytes) break
+            sb.append(ch)
+            n += b
+        }
+        return sb.toString()
+    }
+
     /** 去掉回车换行并截断，避免把帧结构搞坏 */
     fun clean(text: String): String =
-        text.replace('\r', ' ').replace('\n', ' ').take(MAX_TEXT_BYTES)
+        clipBytes(text.replace('\r', ' ').replace('\n', ' '), MAX_TEXT_BYTES)
 
     fun timeEvent(
         hour: Int, minute: Int, second: Int,
@@ -69,6 +93,13 @@ object OvProtocol {
 
     fun ack(reqId: Int, ok: Boolean, text: String = ""): String =
         "OV+$KIND_ACK=$reqId,${if (ok) "OK" else "ERR"},${clean(text)}$TERM"
+
+    /**
+     * AI 参谋提案：能执行，但该由人来拍板。
+     * @param level 0=普通确认 1=带风险提示 2=拒绝（只让知晓）
+     */
+    fun proposal(reqId: Int, level: Int, text: String): String =
+        "OV+AP=$reqId,$level,${clipBytes(text.replace('\r', ' ').replace('\n', ' '), MAX_PROPOSAL_BYTES)}$TERM"
 
     /** 解析一行；不认识就返回 null（固件的 printf 日志会走同一条串口）*/
     fun parse(line: String): Frame? {
