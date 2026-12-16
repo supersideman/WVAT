@@ -272,6 +272,12 @@ void ui_drawer_set_result(ui_icon_t kind, bool ok)
     fb_repaint(kind, ok ? 1 : 0);
 }
 
+void ui_drawer_keep_waiting(void)
+{
+    if (!s_drawer || !s_fb_waiting) return;
+    s_fb_tick = lv_tick_get();          /* 重新计时：现在等的是人，不是设备 */
+}
+
 void ui_drawer_open(void)
 {
     lv_obj_t *scr = ui_drawer_create();

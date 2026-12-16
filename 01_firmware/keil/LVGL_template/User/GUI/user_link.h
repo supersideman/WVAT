@@ -12,6 +12,15 @@
  * 协议（与 PC 端 gateway.py 完全一致）：
  *   手表 → PC   OV+AI=<REQ_ID>,<CODE>\r\n
  *   PC → 手表   OV+AR=<REQ_ID>,<STATUS>,<TEXT>\r\n
+ *   手表 → PC   OV+AI=<REQ_ID>,<CODE>,OK|NO    确认卡的表态（人在回路）
+ *   PC → 手表   OV+AP=<REQ_ID>,<level>,<TEXT>  AI 参谋提案：能执行但要人拍板
+ *
+ * 「人在回路」这一次往返：
+ *   ① 按键 → OV+AI=<id>,A22
+ *   ② 手机评估：硬联锁拒绝就回 AR 说明原因（守门员）；否则回 AP 提案（参谋）
+ *   ③ 手表弹确认卡，显示 AI 的依据
+ *   ④ 人点确认 → OV+AI=<新id>,A22,OK → 手机这时才把指令下发给设备
+ *   注意 ④ 必须用新的 REQ_ID，否则会被手机侧去重表当成重传丢掉。
  *
  * 设计要点
  * - 串口中断只负责"收字节、攒成行、置标志"，**绝不在中断里碰 LVGL**
@@ -35,6 +44,13 @@ void link_init(void);
 
 /** 主动发一条意图（UI 的意图回调会调它） */
 void link_send_intent(ui_icon_t kind);
+
+/**
+ * 发一条**带参数**的意图。目前只有确认卡用：
+ *   arg = "OK" 确认执行 / "NO" 取消
+ * 走 OV+AI=<新的 REQ_ID>,<CODE>,<arg>。
+ */
+void link_send_intent_arg(ui_icon_t kind, const char *arg);
 
 /**
  * 发一段自由文本（录音页确认后调用）

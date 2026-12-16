@@ -438,6 +438,30 @@ void ui_icon_draw(lv_obj_t *parent, ui_icon_t kind, int cx, int cy, int size,
     }
 }
 
+/**
+ * 图标 → 中文短名（操作留痕用）。
+ *
+ * 为什么不复用确认卡里那套长名字：历史行只有 44px 高、文字区约 150px 宽，
+ * 短名才放得下；长名字（"加热器 启动"）留给确认卡。
+ * 这份表**必须覆盖所有会下发动作的图标**——漏一个就会在留痕里显示"操作"，
+ * 那种记录在答辩现场等于没有。
+ */
+const char *ui_icon_label(ui_icon_t kind)
+{
+    switch (kind) {
+    case UI_ICON_PUMP:    return "泵";
+    case UI_ICON_HEAT:    return "加热";
+    case UI_ICON_VALVE:   return "进气阀";
+    case UI_ICON_EXHAUST: return "排气阀";
+    case UI_ICON_STOP:    return "急停";
+    case UI_ICON_OK:      return "报警确认";
+    case UI_ICON_RESET:   return "复位";
+    case UI_ICON_LIST:    return "查询";
+    case UI_ICON_MIC:     return "语音";
+    default:              return "操作";
+    }
+}
+
 /* ───────────────── 三页指示圆点 ───────────────── */
 
 void ui_page_dots(lv_obj_t *parent, int bar_h, int active)

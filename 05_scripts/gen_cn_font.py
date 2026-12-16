@@ -87,6 +87,15 @@ def generate(font_path: str, size: int, charset: list[str], name: str, out_path:
     bitmap = bytearray()
 
     for ch in charset:
+        # ⚠️ 空格：PIL 给它的 bbox 是全零，原来被当成"空字形"直接跳过 →
+        #    字库里根本没有 U+0020，屏幕上所有空格都被吃掉：
+        #    "液位62% 25℃" 显示成 "液位62%25℃"，"加热器 启动" 也是。
+        #    空格不需要位图，只需要推进宽度——造一个 box 0×0 的字形即可。
+        if ch == " ":
+            glyphs.append((len(bitmap), int(round(font.getlength(ch) * 16)), 0, 0, 0, 0))
+            unicodes.append(ord(ch))
+            continue
+
         bbox = font.getbbox(ch)
         if not bbox:
             continue

@@ -673,6 +673,11 @@
               <FilePath>..\User\GUI\ui_icons.c</FilePath>
             </File>
             <File>
+              <FileName>ui_confirm.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\User\GUI\ui_confirm.c</FilePath>
+            </File>
+            <File>
               <FileName>ui_monitor.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\User\GUI\ui_monitor.c</FilePath>

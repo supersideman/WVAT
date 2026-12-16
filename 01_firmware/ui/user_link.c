@@ -15,8 +15,13 @@
 #include "ui_rec.h"
 #include "ui_history.h"      /* 录音页：显示识别文字 */
 #include "ui_monitor.h"     /* 监控页：显示天气 */
+#include "ui_confirm.h"     /* 确认卡：AI 提案要人拍板 */
+#include "ui_drawer.h"      /* 提案到达时把抽屉的超时守卫重置 */
 
-#define LINK_LINE_MAX   96
+/* 128 而不是 96：OV+AP 提案帧要带一句"依据 + 预计影响"（约 38 个汉字 ≈ 114 字节），
+ * 96 字节会把 AI 的解释截断——而截断的理由等于没有理由。
+ * 代价是每路多 32 字节，两路（USB/蓝牙）共 64 字节 RAM。 */
+#define LINK_LINE_MAX   128
 #define LINK_POLL_MS    30
 
 /* ── 蓝牙（HC-05）第二通道 ────────────────────────────────────
@@ -79,6 +84,13 @@ static volatile unsigned long s_io_last_ms = 0;
 static volatile int  s_ai_kind = 0;
 static volatile int  s_ai_val  = 0;
 static volatile unsigned long s_ai_ms = 0;
+
+/* AI 参谋提案信箱：OV+AP=<id>,<level>,<文字>
+ * 手机算完联锁与风险后，把"建议 + 依据"发下来，手表弹确认卡等人拍板。
+ * 注意：这帧本身**不是指令**，指令要等人点了确认才补发。 */
+static volatile bool s_ap_ready = false;
+static volatile int  s_ap_level = 0;
+static char s_ap_buf[100];
 
 /* 链路活跃时间戳（tick）：用来点亮主界面右上角的链路指示
  *   U = USB 在线（青色） / B = 蓝牙在线（蓝色） / 灰点 = 都没数据
@@ -255,6 +267,31 @@ void link_send_intent(ui_icon_t kind)
     if (n > 0) {
         link_send_frame(buf, n);
     }
+
+    /* 操作留痕：按下就算一条（灰点=等结果），回执回来再补状态和文字。
+     * 这一步以前只发生在语音识别那条路上，所以按按钮下发的动作**一条都不记** ——
+     * 而"操作留痕"恰恰是设计文档 §八 创新点 3 里 fail-safe 的组成部分。 */
+    ui_history_add(ui_icon_label(kind));
+}
+
+/** 带参数的意图：确认卡用，arg = "OK"（执行）/ "NO"（取消）
+ *
+ * ⚠️ 一定用**新的** REQ_ID，不要沿用原请求的 id：手机侧的去重表
+ *    (seenReqIds) 按 id 判重，同 id 的第二条会被当成重传静默丢掉，
+ *    表现是"点了确认什么都没发生"。 */
+void link_send_intent_arg(ui_icon_t kind, const char *arg)
+{
+    char buf[64];
+    if (!arg || arg[0] == '\0') return;
+
+    s_req_id = (uint8_t)((s_req_id + 1) & 0xFF);
+    s_pending = kind;
+
+    int n = snprintf(buf, sizeof(buf), "OV+AI=%u,%s,%s\r\n",
+                     (unsigned)s_req_id, link_code_of(kind), arg);
+    if (n > 0) {
+        link_send_frame(buf, n);
+    }
 }
 
 void link_send_text(const char *text)
@@ -386,6 +423,38 @@ static void link_parse_line(char *line)
         return;
     }
 
+    /* AI 参谋提案：OV+AP=<id>,<level>,<文字>
+     *
+     * 这是"人在回路"的入口：手机判断某动作**能执行但不该由它决定**，
+     * 就回这一帧（不发指令）。手表弹确认卡，人点了确认才补发带 OK 的意图。
+     *
+     * id 这里故意不收：确认帧用的是**新的** REQ_ID，靠动作码找提案。
+     * 如果沿用原 id，手机侧的去重表会把它当成重传直接丢掉（踩过）。
+     * 文字里可能带逗号，所以前两个字段切完，剩下整段都算文字。 */
+    if (strncmp(line, "OV+AP=", 6) == 0) {
+        const char *p  = line + 6;
+        const char *c1 = strchr(p, ',');
+        if (!c1) return;
+        const char *c2 = strchr(c1 + 1, ',');
+        if (!c2) return;
+
+        int lv = (int)(c2[-1] - '0');        /* level 只有 0/1/2 三种 */
+        if (lv < 0 || lv > 2) lv = 0;
+
+        size_t n = 0;
+        const char *t = c2 + 1;
+        while (t[n] != '\0' && t[n] != '\r' && t[n] != '\n'
+               && n < sizeof(s_ap_buf) - 1) {
+            n++;
+        }
+        memcpy(s_ap_buf, t, n);
+        s_ap_buf[n] = '\0';
+
+        s_ap_level = lv;
+        s_ap_ready = true;
+        return;
+    }
+
     if (strncmp(line, "OV+EV=ASR,", 10) == 0) {        const char *p = line + 10;
         size_t i = 0;
         while (p[i] != '\0' && i < sizeof(s_asr_buf) - 1) {
@@ -495,7 +564,7 @@ static void link_poll_timer(lv_timer_t *t)
     if (s_ar_ready) {
         s_ar_ready = false;
         ui_main_set_result(s_pending, s_ar_ok);
-        ui_history_mark_last(s_ar_ok);   /* 历史里那条的结果 */
+        ui_history_mark_last(s_ar_ok, s_reply_buf);   /* 结果 + 回执文字一起留痕 */
     }
 
     /* ④ 收到过 PING → 在这里回 PONG（两路都发，谁连着网关谁收到） */
@@ -527,6 +596,16 @@ static void link_poll_timer(lv_timer_t *t)
         ui_monitor_set_weather(s_wx_kind, s_wx_temp);
     }
 
+    /* ⑦ AI 参谋提案到达 → 弹确认卡（人在回路：AI 只建议，拍板在人）
+     *    s_pending 就是刚才发出去那条意图的图标——提案永远是"对着某一次按键"来的，
+     *    所以卡片上的图标/动作名不会串。 */
+    if (s_ap_ready) {
+        s_ap_ready = false;
+        ui_drawer_keep_waiting();       /* 设备没丢，只是在等人确认 */
+        ui_history_note_last(s_ap_buf); /* 留痕里记下"AI 当时是怎么说的" */
+        ui_confirm_show(s_pending, s_ap_level, s_ap_buf);
+    }
+
     /* ⑤ 链路指示：最近 25 秒内谁收到过数据，就点亮谁
      *    U（青）= USB 在线，B（蓝）= 蓝牙在线，灰点 = 都没有
      *    判定逻辑统一在 link_active_kind()，避免和设置页各写一份走偏。 */
@@ -556,6 +635,12 @@ static void on_ui_intent(ui_icon_t kind)
     link_send_intent(kind);
 }
 
+/** 确认卡表态 → 补发一条带 OK/NO 的意图，动作这时才真正下发 */
+static void on_ui_confirm(ui_icon_t kind, bool confirmed)
+{
+    link_send_intent_arg(kind, confirmed ? "OK" : "NO");
+}
+
 /* ═══════════════════════ 初始化 ═══════════════════════ */
 
 void link_init(void)
@@ -567,6 +652,7 @@ void link_init(void)
     ui_main_set_intent_cb(on_ui_intent);
     ui_main_set_text_cb(on_ui_text);   /* 录音页确认发送 */
     ui_main_set_mic_cb(on_ui_mic);     /* 录音开始/结束 */
+    ui_confirm_set_cb(on_ui_confirm);  /* 确认卡的表态 → 补发 OK / NO */
 
     /* 启动中断接收 */
     HAL_UART_Receive_IT(&huart1, &s_rx_byte, 1);

@@ -1,10 +1,11 @@
 ﻿/**
  * @file    ui_history.c
- * @brief   语音历史页实现 · LVGL 8.2
+ * @brief   操作历史页实现 · LVGL 8.2
  *
  * 结构
  * - 顶部条（26px）：左返回 + 居中标题「历史」
- * - 列表容器（可滚动）：每行 44px，行内 = 时间 + 说话内容 + 结果圆点
+ * - 列表容器（可滚动）：每行 44px，
+ *     第一行 = 动作短名（或语音转写），第二行 = 回执/提案文字（暗色），右侧结果圆点
  * - 空状态：居中显示「还没有记录」
  *
  * 为什么存在内存而不是 Flash
@@ -30,7 +31,8 @@ LV_FONT_DECLARE(lv_font_cn_14);
 typedef struct {
     char    time[6];                  /* "HH:MM" */
     uint8_t state;
-    char    text[UI_HIST_TEXT_MAX];   /* UTF-8 */
+    char    text[UI_HIST_TEXT_MAX];   /* 第一行：动作短名 / 语音转写（UTF-8）*/
+    char    detail[UI_HIST_DETAIL_MAX]; /* 第二行：回执 / 提案文字（可空）*/
 } hist_item_t;
 
 static hist_item_t s_items[UI_HIST_MAX];
@@ -98,14 +100,23 @@ void ui_history_add(const char *text)
     copy_text(it->time, sizeof(it->time), (ts && ts[0] && ts[0] != '-') ? ts : "--:--");
     it->state = ST_WAIT;
     copy_text(it->text, sizeof(it->text), text);
+    it->detail[0] = '\0';
 
     if (s_visible) refresh_list();   /* 页面开着就实时刷新 */
 }
 
-void ui_history_mark_last(bool ok)
+void ui_history_mark_last(bool ok, const char *detail)
 {
     if (s_count <= 0) return;
     s_items[s_count - 1].state = ok ? ST_OK : ST_ERR;
+    copy_text(s_items[s_count - 1].detail, sizeof(s_items[0].detail), detail);
+    if (s_visible) refresh_list();
+}
+
+void ui_history_note_last(const char *detail)
+{
+    if (s_count <= 0) return;
+    copy_text(s_items[s_count - 1].detail, sizeof(s_items[0].detail), detail);
     if (s_visible) refresh_list();
 }
 
@@ -137,9 +148,15 @@ static void refresh_list(void)
         lv_obj_set_style_text_color(t, COL(UI_C_DIM), 0);
         lv_label_set_text(t, it->time);
 
-        /* 说话内容 */
-        lv_obj_t *msg = hline(row, 50, 12, UI_HIST_W - 50 - 24, 20, UI_C_TEXT);
+        /* 第一行：动作短名 / 语音转写 */
+        lv_obj_t *msg = hline(row, 50, 6, UI_HIST_W - 50 - 24, 20, UI_C_TEXT);
         lv_label_set_text(msg, it->text);
+
+        /* 第二行：回执 / 提案文字（暗一档，没有就空着）*/
+        if (it->detail[0] != '\0') {
+            lv_obj_t *d = hline(row, 50, 22, UI_HIST_W - 50 - 24, 18, UI_C_DIM);
+            lv_label_set_text(d, it->detail);
+        }
 
         /* 结果圆点：灰=等待，青=成功，红=失败 */
         uint32_t dot = (it->state == ST_OK)  ? UI_C_ACCENT
