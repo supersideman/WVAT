@@ -1,4 +1,4 @@
-"""工业仿真器 —— 模拟一个「人员禁入」的密闭工艺舱。
+"""工业仿真器 —— 模拟一个「人员禁入」的密闭工艺舱（带可视化 HMI）。
 
 为什么要它
 ==========
@@ -6,11 +6,12 @@
 执行器有状态、传感器有惯性、超限有报警、失联必须进安全状态。
 所以这里用纯 Python 造一台"讲道理"的虚拟设备，把工业侧的复杂度补上。
 
-它模拟的对象
-============
+它模拟的对象（一个**真空/密闭热处理舱**，人员禁入）
+====================================================
     执行器：循环泵 / 加热器 / 进气阀 / 排气阀
     传感器：舱内温度 / 压力 / 液位 / 气体浓度
     禁入原因：高温 + 有毒气体
+    （这套 4 执行器 + 4 传感器的组合也适合：反应釜、涂装烘干炉、危化品储罐）
 
 安全设计（对齐 04_docs/工业场景设计.md）
 ========================================
@@ -19,12 +20,29 @@
 3. **失联兜底（fail-safe）**：10 秒没收到心跳或指令 → 自动停加热、关进气阀
 4. **操作留痕**：每条指令与状态变化都进事件表
 
+物理模型（都是可调参数，常量只是默认值）
+========================================
+    加热：temp += heat_rate * dt（有液位时），否则向 ambient 散热
+    泵  ：液位 -= pump_flow * dt，压力 += pump_press * dt（有液位才打压）
+    进气：液位 += in_flow * dt，气体 += in_gas * dt
+    排气：压力 -= out_press * dt，气体 -= out_gas * dt
+    热胀：压力随加热增量上升（thermal_press）
+    挥发/泄漏：气体来源（vapor / leak），默认 0，演示时可加
+    演示倍速 time_scale：只放大步长，不改物理
+
 接口（HTTP + JSON，纯标准库，零依赖）
-=====================================
-    GET  /status      当前工况
+====================================
+    GET  /status      当前工况（JSON，给手机/外部看）
     GET  /events?n=20 最近事件
     POST /cmd         {"action":"pump_on"} 等
     POST /heartbeat   终端心跳（每 2~5 秒一次）
+
+    另有 HMI（默认 127.0.0.1:8712，浏览器打开）：
+    GET  /            可视化面板（hmi.html）
+    GET  /api/state   工况 + 最近事件
+    POST /api/param   改工艺参数（演示用）
+    POST /api/cmd     模拟器侧下发动作（演示用，和 /cmd 等价）
+    POST /api/reset   工况归零（执行器全停、传感器回初值、参数保留）
 
 动作名
 ======
@@ -38,20 +56,24 @@
 
 用法
 ====
-    python industrial_sim.py                 # 默认 0.0.0.0:8710
+    python industrial_sim.py                 # 默认 0.0.0.0:8710（本机 HTTP）
     python industrial_sim.py --port 8710 --quiet
+    python industrial_sim.py --remote http://192.168.43.1:8711   # 反向轮询手机
+    python industrial_sim.py --remote ... --hmi 8712             # 同时开可视化面板
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import random
 import threading
 import time
 import urllib.request
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-# ── 阈值与安全参数 ────────────────────────────────────────
+# ── 报警阈值（默认值，HMI 可改）────────────────────────────
 TEMP_MAX = 85.0          # 温度上限 ℃
 PRESS_MAX = 3.0          # 压力上限 MPa
 LEVEL_MIN = 20.0         # 液位下限 %
@@ -61,6 +83,63 @@ HEAT_LEVEL_MIN = 8.0     # 液位低于此值禁止加热（干烧保护）
 
 LOST_TIMEOUT = 10.0      # 失联判定（秒）
 TICK = 1.0               # 仿真步长（秒）
+
+# ── 可调工艺参数（HMI 上拖动，默认值 = 原来写死的常量）──────
+DEFAULT_PARAMS = {
+    # 热工
+    "ambient": 25.0,         # 环境温度 ℃
+    "heat_rate": 1.6,        # 满功率升温速率 ℃/s
+    "cool_k": 0.03,          # 散热系数（每秒向环境温度靠拢的比例）
+    "heat_stop": 95.0,       # 温度硬保护：到时自动切加热 ℃
+    # 泵
+    "pump_flow": 2.2,        # 抽液速率 %/s
+    "pump_press": 0.045,     # 打压速率 MPa/s
+    "pump_min_level": 5.0,   # 低于此值禁止启泵
+    "heat_min_level": 8.0,   # 干烧保护：低于此值禁止加热
+    # 进气
+    "in_flow": 1.2,          # 补液速率 %/s
+    "in_gas": 2.2,           # 带入气体 ppm/s
+    # 排气
+    "out_press": 0.09,       # 泄压速率 MPa/s
+    "out_gas": 3.0,          # 排出气体 ppm/s
+    # 过程
+    "vapor": 0.0,            # 加热时物料挥发 ppm/s（默认 0）
+    "leak": 0.0,             # 环境渗漏 ppm/s（默认 0）
+    "thermal_press": 0.0015, # 热胀系数 MPa/℃（升温会涨压）
+    # 报警阈值
+    "temp_max": 85.0,
+    "press_max": 3.0,
+    "level_min": 20.0,
+    "gas_max": 50.0,
+    # 演示
+    "time_scale": 1.0,       # 演示倍速
+    "noise": 0.0,            # 传感器噪声（只影响上报值，不影响内部状态）
+}
+
+# 参数合法范围：服务端兜底，别信前端
+PARAM_RANGE = {
+    "ambient": (0.0, 45.0),
+    "heat_rate": (0.1, 8.0),
+    "cool_k": (0.0, 0.5),
+    "heat_stop": (60.0, 115.0),
+    "pump_flow": (0.1, 6.0),
+    "pump_press": (0.0, 0.3),
+    "pump_min_level": (0.0, 30.0),
+    "heat_min_level": (0.0, 30.0),
+    "in_flow": (0.0, 4.0),
+    "in_gas": (0.0, 15.0),
+    "out_press": (0.0, 0.4),
+    "out_gas": (0.0, 15.0),
+    "vapor": (0.0, 8.0),
+    "leak": (0.0, 5.0),
+    "thermal_press": (0.0, 0.02),
+    "temp_max": (30.0, 110.0),
+    "press_max": (0.2, 5.0),
+    "level_min": (0.0, 80.0),
+    "gas_max": (1.0, 150.0),
+    "time_scale": (0.1, 8.0),
+    "noise": (0.0, 3.0),
+}
 
 # 报警位
 AL_TEMP = 1
@@ -85,7 +164,11 @@ class Plant:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
+        self.params: dict = dict(DEFAULT_PARAMS)
+        self._reset_locked()
 
+    # ── 复位（保留参数）────────────────────────────────────
+    def _reset_locked(self) -> None:
         # 执行器
         self.pump = False
         self.heat = False
@@ -106,6 +189,32 @@ class Plant:
         self.events: list[dict] = []
         self.boot_ts = time.time()
 
+    def reset(self) -> None:
+        """HMI 上的「工况归零」：执行器全停、传感器回初值，参数保留。"""
+        with self.lock:
+            self._reset_locked()
+            self.log("reset", "工况已归零（参数保留）")
+
+    def set_params(self, updates: dict) -> dict:
+        """改工艺参数（HMI 用）。返回实际生效的值；不认识的键直接忽略。"""
+        with self.lock:
+            changed = {}
+            for k, v in updates.items():
+                if k not in PARAM_RANGE:
+                    continue
+                lo, hi = PARAM_RANGE[k]
+                try:
+                    fv = float(v)
+                except (TypeError, ValueError):
+                    continue
+                fv = max(lo, min(hi, fv))
+                self.params[k] = fv
+                changed[k] = fv
+            if changed:
+                self.log("param", "参数调整：" + " ".join(
+                    "%s=%g" % (k, v) for k, v in changed.items()))
+            return changed
+
     # ── 事件 ──────────────────────────────────────────────
     def log(self, kind: str, text: str) -> None:
         self.events.append({
@@ -116,16 +225,21 @@ class Plant:
         if len(self.events) > 200:
             self.events = self.events[-200:]
 
+    def recent_events(self, n: int = 12) -> list[dict]:
+        with self.lock:
+            return list(self.events[-n:])
+
     # ── 报警计算 ──────────────────────────────────────────
     def _calc_alarm(self) -> None:
+        p = self.params
         a = 0
-        if self.temp >= TEMP_MAX:
+        if self.temp >= p["temp_max"]:
             a |= AL_TEMP
-        if self.press >= PRESS_MAX:
+        if self.press >= p["press_max"]:
             a |= AL_PRESS
-        if self.level <= LEVEL_MIN:
+        if self.level <= p["level_min"]:
             a |= AL_LEVEL
-        if self.gas >= GAS_MAX:
+        if self.gas >= p["gas_max"]:
             a |= AL_GAS
         if self.lost:
             a |= AL_LOST
@@ -164,6 +278,9 @@ class Plant:
     # ── 每步物理 ──────────────────────────────────────────
     def step(self, dt: float) -> None:
         with self.lock:
+            p = self.params
+            dt = dt * max(0.1, min(p["time_scale"], 8.0))
+
             # 失联判定：到时间就进安全状态（只做一次）
             if not self.lost and time.time() - self.last_beat > LOST_TIMEOUT:
                 self.lost = True
@@ -175,38 +292,45 @@ class Plant:
                 self.pump = self.heat = False
                 self.in_valve = self.out_valve = False
 
-            # 加热：有液位才升温，否则空烧（这里直接禁止）
-            if self.heat and self.level > HEAT_LEVEL_MIN:
-                self.temp += 1.6 * dt
+            # 加热：有液位才升温，否则向环境温度散热
+            dtemp = 0.0
+            if self.heat and self.level > p["heat_min_level"]:
+                dtemp = p["heat_rate"] * dt
+                self.temp += dtemp
+                if p["vapor"] > 0:                      # 物料挥发（默认 0）
+                    self.gas += p["vapor"] * dt
             else:
-                # 自然散热：向环境温度靠拢
-                self.temp -= (self.temp - 25.0) * 0.03 * dt
+                self.temp -= (self.temp - p["ambient"]) * p["cool_k"] * dt
 
             # 液位：进气阀补液，泵抽走
             if self.in_valve:
-                self.level += 1.2 * dt
+                self.level += p["in_flow"] * dt
             if self.pump:
-                self.level -= 2.2 * dt
+                self.level -= p["pump_flow"] * dt
             self.level = max(0.0, min(100.0, self.level))
 
-            # 压力：泵打压；排气阀泄压
-            if self.pump and self.level > 5:
-                self.press += 0.045 * dt
+            # 压力：泵打压；排气阀泄压；升温热胀
+            if self.pump and self.level > p["pump_min_level"]:
+                self.press += p["pump_press"] * dt
             if self.out_valve:
-                self.press -= 0.09 * dt
+                self.press -= p["out_press"] * dt
+            if dtemp:
+                self.press += p["thermal_press"] * dtemp
             self.press = max(0.0, min(6.0, self.press))
 
-            # 气体：进气带进来，排气带走
+            # 气体：进气带进来，排气带走，另有渗漏
             if self.in_valve:
-                self.gas += 2.2 * dt
+                self.gas += p["in_gas"] * dt
             if self.out_valve:
-                self.gas -= 3.0 * dt
+                self.gas -= p["out_gas"] * dt
+            if p["leak"] > 0:
+                self.gas += p["leak"] * dt
             self.gas = max(0.0, min(200.0, self.gas))
 
-            # 温度上限保护：到 95℃ 自动切加热（硬件保护）
-            if self.temp >= 95.0 and self.heat:
+            # 温度上限保护：到 heat_stop 自动切加热（硬件保护）
+            if self.temp >= p["heat_stop"] and self.heat:
                 self.heat = False
-                self.log("safety", "温度 95℃ → 硬件保护切断加热")
+                self.log("safety", "温度 %.0f℃ → 硬件保护切断加热" % p["heat_stop"])
 
             self.temp = max(20.0, min(120.0, self.temp))
             self._calc_alarm()
@@ -220,11 +344,12 @@ class Plant:
                 self.lost = False
                 self.log("safety", "终端恢复通信")
 
+            p = self.params
             if self.estop and action not in ("reset",):
                 return False, "急停中，需先复位"
 
             if action == "pump_on":
-                if self.level <= 5:
+                if self.level <= p["pump_min_level"]:
                     return False, "液位过低（%.0f%%），禁止启动泵" % self.level
                 self.pump = True
                 self.log("cmd", "循环泵 启动")
@@ -236,11 +361,12 @@ class Plant:
                 return True, "循环泵已停止"
 
             if action == "heat_on":
-                if self.level <= HEAT_LEVEL_MIN:
-                    return False, "液位 %.0f%% 低于 8%% 安全下限，干烧风险，拒绝加热" % self.level
+                if self.level <= p["heat_min_level"]:
+                    return False, "液位 %.0f%% 低于 %.0f%% 安全下限，干烧风险，拒绝加热" % (
+                        self.level, p["heat_min_level"])
                 self.heat = True
                 self.log("cmd", "加热器 启动")
-                return True, "加热器已启动（%.0f℃ → 目标 %.0f℃）" % (self.temp, TEMP_MAX)
+                return True, "加热器已启动（%.0f℃ → 目标 %.0f℃）" % (self.temp, p["temp_max"])
 
             if action == "heat_off":
                 self.heat = False
@@ -295,11 +421,17 @@ class Plant:
             # 先重算一次报警位：指令刚改过执行器状态时，
             # 物理步进还没跑，不重算的话回执里的报警是旧值（踩过）
             self._calc_alarm()
+            p = self.params
+            noise = float(p.get("noise", 0.0))
+
+            def nz(v: float) -> float:
+                return round(v + random.gauss(0.0, noise), 1) if noise > 0 else round(v, 1)
+
             return {
-                "temp": round(self.temp, 1),
-                "press": round(self.press, 2),
-                "level": round(self.level, 1),
-                "gas": round(self.gas, 1),
+                "temp": nz(self.temp),
+                "press": round(self.press + (random.gauss(0.0, noise * 0.02) if noise > 0 else 0), 2),
+                "level": nz(self.level),
+                "gas": round(self.gas + (random.gauss(0.0, noise) if noise > 0 else 0), 1),
                 "pump": self.pump,
                 "heat": self.heat,
                 "in_valve": self.in_valve,
@@ -311,11 +443,13 @@ class Plant:
                 "lost": self.lost,
                 "uptime": int(time.time() - self.boot_ts),
                 "limits": {
-                    "temp": TEMP_MAX,
-                    "press": PRESS_MAX,
-                    "level": LEVEL_MIN,
-                    "gas": GAS_MAX,
+                    "temp": p["temp_max"],
+                    "press": p["press_max"],
+                    "level": p["level_min"],
+                    "gas": p["gas_max"],
+                    "heat_stop": p["heat_stop"],
                 },
+                "params": dict(p),
             }
 
 
@@ -354,6 +488,7 @@ def remote_loop(url: str, quiet: bool) -> None:
     results: list[dict] = []          # 待回填的指令结果
     last_ok = time.time()
     tick = 0.2
+    last_print = 0.0
 
     while True:
         body = {"status": PLANT.snapshot(), "results": results}
@@ -377,7 +512,8 @@ def remote_loop(url: str, quiet: bool) -> None:
                 ok, text = PLANT.command(action)
                 results.append({"id": cid, "ok": ok, "text": text})
 
-            if not quiet:
+            if not quiet and time.time() - last_print >= 1.0:
+                last_print = time.time()
                 s = PLANT.snapshot()
                 print("[sim] %.1f℃ %.2fMPa 液位%.0f%% 气体%.0fppm | 泵%d 加热%d 进气%d 排气%d | %s"
                       % (s["temp"], s["press"], s["level"], s["gas"],
@@ -392,9 +528,9 @@ def remote_loop(url: str, quiet: bool) -> None:
         time.sleep(tick)
 
 
-# ── HTTP ─────────────────────────────────────────────────
+# ── HTTP（原有接口：手机 / 脚本用）───────────────────────
 class Handler(BaseHTTPRequestHandler):
-    server_version = "WVATSim/0.1"
+    server_version = "WVATSim/0.2"
 
     def log_message(self, fmt, *args):      # 静音默认访问日志
         pass
@@ -418,8 +554,7 @@ class Handler(BaseHTTPRequestHandler):
                     n = int(self.path.split("n=")[1].split("&")[0])
                 except ValueError:
                     pass
-            with PLANT.lock:
-                self._send({"events": PLANT.events[-n:]})
+            self._send({"events": PLANT.recent_events(n)})
             return
         if self.path == "/":
             self._send({"service": "WVAT industrial simulator",
@@ -455,6 +590,79 @@ class Handler(BaseHTTPRequestHandler):
         self._send({"error": "not found"}, 404)
 
 
+# ── HMI（可视化面板，只绑 127.0.0.1）──────────────────────
+HMI_HTML = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hmi.html")
+
+
+class HmiHandler(BaseHTTPRequestHandler):
+    """浏览器面板用的接口。只在本机监听，不参与终端链路。"""
+
+    server_version = "WVATHmi/0.2"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, obj, code: int = 200) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8") \
+            if not isinstance(obj, bytes) else obj
+        ctype = "application/json; charset=utf-8"
+        if isinstance(obj, bytes):
+            ctype = "text/html; charset=utf-8"
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        if self.path in ("/", "/index.html"):
+            try:
+                with open(HMI_HTML, "rb") as fh:
+                    self._send(fh.read())
+            except OSError as e:
+                self._send({"error": "hmi.html 读不到：%s" % e}, 500)
+            return
+        if self.path.startswith("/api/state"):
+            self._send({"status": PLANT.snapshot(), "events": PLANT.recent_events(12)})
+            return
+        self._send({"error": "not found"}, 404)
+
+    def do_POST(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b"{}"
+            data = json.loads(raw.decode("utf-8") or "{}")
+        except Exception as e:                    # noqa: BLE001
+            self._send({"ok": False, "text": "请求解析失败：%s" % e}, 400)
+            return
+
+        if self.path.startswith("/api/param"):
+            changed = PLANT.set_params(data if isinstance(data, dict) else {})
+            self._send({"ok": bool(changed), "changed": changed,
+                        "params": dict(PLANT.params)})
+            return
+
+        if self.path.startswith("/api/cmd"):
+            action = str(data.get("action", "")).strip()
+            ok, text = PLANT.command(action)
+            self._send({"ok": ok, "text": text, "state": PLANT.snapshot()})
+            return
+
+        if self.path.startswith("/api/reset"):
+            PLANT.reset()
+            self._send({"ok": True, "state": PLANT.snapshot()})
+            return
+
+        self._send({"error": "not found"}, 404)
+
+
+def start_hmi(port: int) -> None:
+    srv = ThreadingHTTPServer(("127.0.0.1", port), HmiHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    print("[hmi] 可视化面板 → http://127.0.0.1:%d" % port, flush=True)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="WVAT 工业仿真器（密闭工艺舱）")
     ap.add_argument("--host", default="0.0.0.0")
@@ -462,9 +670,14 @@ def main() -> int:
     ap.add_argument("--quiet", action="store_true", help="不打印每秒状态")
     ap.add_argument("--remote", default="", metavar="URL",
                     help="反向轮询模式：手机做服务端，例如 http://192.168.43.1:8711")
+    ap.add_argument("--hmi", type=int, default=8712, help="可视化面板端口（127.0.0.1）")
+    ap.add_argument("--no-hmi", action="store_true", help="不开可视化面板")
     args = ap.parse_args()
 
-    # 反向轮询模式：不起 HTTP 服务，改成主动去连手机
+    if not args.no_hmi:
+        start_hmi(args.hmi)
+
+    # 反向轮询模式：不起对外 HTTP 服务，改成主动去连手机
     if args.remote:
         print("[sim] 反向轮询模式 → %s" % args.remote, flush=True)
         print("[sim] 手机端 App 需要打开（它监听 8711）", flush=True)
