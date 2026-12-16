@@ -201,6 +201,12 @@ static void refresh_cb(lv_timer_t *t)
         } else if (ai_ok && io.ai_kind == 2) {
             lv_obj_set_style_text_color(s_lbl_ai, COL(UI_C_INFO), 0);
             lv_label_set_text(s_lbl_ai, "AI 建议：注意工况");
+        } else if (ai_ok && io.ai_kind == 3) {
+            /* AI 辅助被关掉（演示降级）：必须明确告诉人"现在没有辅助"，
+             * 而不是让这一行空着——空着分不清是"没有预警"还是"AI 没了"。
+             * 硬联锁不受影响，其余功能照旧。 */
+            lv_obj_set_style_text_color(s_lbl_ai, COL(UI_C_DIM), 0);
+            lv_label_set_text(s_lbl_ai, "AI 辅助不可用");
         } else {
             lv_label_set_text(s_lbl_ai, "");
         }

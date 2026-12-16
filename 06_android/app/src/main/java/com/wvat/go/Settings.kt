@@ -27,6 +27,7 @@ object Settings {
     private const val K_DEV_ADDR = "dev_addr"
     private const val K_DEV_NAME = "dev_name"
     private const val K_SYNC_PORT = "sync_port"
+    private const val K_AI = "ai_enabled"
 
     /** 同步服务端口：电脑（设备网关）会连这个端口来同步 */
     private const val DEFAULT_SYNC_PORT = 8711
@@ -80,5 +81,18 @@ object Settings {
     fun saveSyncPort(port: Int) {
         if (!::sp.isInitialized) return
         sp.edit().putInt(K_SYNC_PORT, port).apply()
+    }
+
+    // ── AI 辅助总开关（演示降级用）────────────────────────
+    /**
+     * 默认开。关掉之后：不发趋势预警、不发确认卡提案（直接执行），
+     * 但**硬联锁仍然生效**——这正是设计文档 §4.5 要演示的"AI 是增强不是依赖"。
+     */
+    fun aiEnabled(): Boolean =
+        if (::sp.isInitialized) sp.getBoolean(K_AI, true) else true
+
+    fun setAiEnabled(on: Boolean) {
+        if (!::sp.isInitialized) return
+        sp.edit().putBoolean(K_AI, on).apply()
     }
 }

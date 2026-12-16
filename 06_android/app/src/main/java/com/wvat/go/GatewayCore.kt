@@ -45,7 +45,11 @@ class GatewayCore(
         private const val TEMP_LIMIT = 85.0          // 与仿真器阈值一致（趋势预测用）
         private const val LEVEL_MIN = 8.0            // 干烧保护下限（与仿真器一致）
         private const val PUMP_FULL_LEVEL = 98.0     // 进料泵防溢流上限（与仿真器一致）
+        private const val GAS_LIMIT = 50.0           // 气体报警阈值（与仿真器一致）
+        private const val PRESS_LIMIT = 3.0          // 压力报警阈值（与仿真器一致）
+        private const val LEVEL_ALARM = 20.0         // 低液位报警线（与仿真器一致）
         private const val AI_MIN_INTERVAL_MS = 3_000L
+        private const val AI_OFF_NOTIFY_MS = 5_000L  // AI 关闭时多久提醒一次手表
         private const val IO_INTERVAL_MS = 1_000L    // 工况帧限速：1 秒一帧
     }
 
@@ -83,11 +87,22 @@ class GatewayCore(
     private var nextCmdId = 1
 
     // ── AI 辅助层（哨兵）：工况采样，用于趋势预测 ──────────────
-    private class Sample(val t: Long, val temp: Double, val level: Double)
+    private class Sample(val t: Long, val temp: Double, val level: Double,
+                         val gas: Double, val press: Double)
     private val samples = ArrayDeque<Sample>()
     private var lastIoSent = 0L
     private var lastAiSent = 0L
     private var lastAiSec = -1
+
+    /** AI 辅助总开关（演示降级用）。关掉后预警/提案停发，硬联锁照旧。 */
+    @Volatile var aiEnabled: Boolean = Settings.aiEnabled()
+
+    fun applyAiEnabled(on: Boolean) {     // 不能叫 setAiEnabled：会和属性 setter 撞 JVM 签名
+        aiEnabled = on
+        lastAiSec = -1      // 重新开启时让第一帧预警立刻出去
+        lastAiSent = 0L
+        log(if (on) "AI 辅助已开启" else "AI 辅助已关闭（预测与提案停发）")
+    }
 
     val isRunning: Boolean get() = running
 
@@ -256,7 +271,13 @@ class GatewayCore(
         }
 
         if (!wasAlive) log("设备已同步（链路建立）")
-        return out.toString()
+
+        // ④ 响应：指令 + AI 摘要
+        //    AI 摘要给 HMI 大屏用（详见 aiReport 的注释）。
+        val resp = JSONObject()
+        resp.put("cmds", out)
+        resp.put("ai", aiReport())
+        return resp.toString()
     }
 
     /**
@@ -287,9 +308,23 @@ class GatewayCore(
     private fun updateTrend(o: JSONObject) {
         val now = System.currentTimeMillis()
         synchronized(lock) {
-            samples.addLast(Sample(now, o.optDouble("temp", 0.0), o.optDouble("level", 0.0)))
+            samples.addLast(Sample(now,
+                o.optDouble("temp", 0.0), o.optDouble("level", 0.0),
+                o.optDouble("gas", 0.0), o.optDouble("press", 0.0)))
             while (samples.size > 40) samples.removeFirst()
         }
+
+        // 降级：AI 关闭时仍要告诉手表"辅助不可用"（手表那行 15 秒过期，所以定时重发），
+        // 否则预警会默默消失，分不清是"没预警"还是"AI 关了"。
+        if (!aiEnabled) {
+            if (now - lastAiSent > AI_OFF_NOTIFY_MS) {
+                lastAiSent = now
+                lastAiSec = -1
+                send("OV+EV=AI,3,0\r\n")
+            }
+            return
+        }
+
         val sec = etaTempSeconds()
         if (sec != lastAiSec && now - lastAiSent > AI_MIN_INTERVAL_MS) {
             lastAiSec = sec
@@ -333,6 +368,103 @@ class GatewayCore(
         if (cur >= TEMP_LIMIT) return 0
         val eta = ((TEMP_LIMIT - cur) / slope).toInt()
         return if (eta in 1..1800) eta else -1
+    }
+
+    // ── 通用趋势拟合（温度/气体/压力都能复用）─────────────────
+    /** 最近约 40 秒采样做最小二乘，返回斜率（单位/秒）。采样不足返回 0。*/
+    private fun slopeOf(get: (Sample) -> Double): Double {
+        val snap = synchronized(lock) { samples.toList() }
+        if (snap.size < 10) return 0.0
+        val t0 = snap.first().t
+        val n = snap.size.toDouble()
+        var mx = 0.0
+        var my = 0.0
+        for (s in snap) { mx += (s.t - t0) / 1000.0; my += get(s) }
+        mx /= n; my /= n
+        var num = 0.0
+        var den = 0.0
+        for (s in snap) {
+            val x = (s.t - t0) / 1000.0
+            num += (x - mx) * (get(s) - my)
+            den += (x - mx) * (x - mx)
+        }
+        return if (den < 1e-6) 0.0 else num / den
+    }
+
+    /**
+     * 外推到 limit 还要多少秒；-1 = 不预警（采样不足 / 没在上升 / 已经超限）。
+     * 斜率 <0.02 就不吓人：现场传感器抖动会造成假上升。
+     */
+    private fun etaTo(get: (Sample) -> Double, limit: Double): Int {
+        val snap = synchronized(lock) { samples.toList() }
+        if (snap.size < 10) return -1
+        val slope = slopeOf(get)
+        if (slope < 0.02) return -1
+        val cur = get(snap.last())
+        if (cur >= limit) return 0
+        val eta = ((limit - cur) / slope).toInt()
+        return if (eta in 1..1800) eta else -1
+    }
+
+    // ── 风险分 / 建议 / 给大屏的 AI 摘要 ────────────────────
+    /**
+     * 风险分 0~100：取"离报警线最近的那个量"，再加一档"预测 60 秒内越限"的提前量。
+     * 不是黑箱——每个分量都是 "当前值 / 阈值" 的线性映射，屏幕上看得到依据。
+     */
+    private fun riskScore(): Int {
+        val s = lastStatus ?: return 0
+        fun up(v: Double, lim: Double) = ((v / lim - 0.7) / 0.3).coerceIn(0.0, 1.0)
+        fun low(v: Double, lim: Double) = ((lim - v) / lim).coerceIn(0.0, 1.0)
+        var r = maxOf(
+            up(s.optDouble("temp", 0.0), TEMP_LIMIT),
+            up(s.optDouble("gas", 0.0), GAS_LIMIT),
+            up(s.optDouble("press", 0.0), PRESS_LIMIT),
+            low(s.optDouble("level", 100.0), LEVEL_ALARM),
+        )
+        if (etaTempSeconds() in 1..60) r = maxOf(r, 0.7)
+        if (etaTo({ it.gas }, GAS_LIMIT) in 1..60) r = maxOf(r, 0.7)
+        return (r * 100).toInt().coerceIn(0, 100)
+    }
+
+    /** 一句话建议：优先说"最快要出事的那个量"，都给不出就报平稳。 */
+    private fun adviceText(risk: Int): String {
+        val etaT = etaTempSeconds()
+        if (etaT in 1..600) return "温度预计 $etaT 秒后超 ${TEMP_LIMIT.toInt()}℃，建议提前停加热"
+        val etaG = etaTo({ it.gas }, GAS_LIMIT)
+        if (etaG in 1..600) return "气体预计 $etaG 秒后超标，建议先开排气阀"
+        val etaP = etaTo({ it.press }, PRESS_LIMIT)
+        if (etaP in 1..600) return "压力预计 $etaP 秒后超 ${PRESS_LIMIT}MPa，建议开排气阀泄压"
+        val s = lastStatus
+        if (s != null && s.optDouble("level", 100.0) < LEVEL_ALARM)
+            return "液位低于 ${LEVEL_ALARM.toInt()}% 下限，避免加热（干烧风险）"
+        return if (risk >= 70) "工况接近报警线，建议核对参数" else "工况平稳，无预警"
+    }
+
+    /**
+     * 给 HMI 大屏看的 AI 摘要，随 /sync 响应回给电脑。
+     *
+     * 为什么让它回来：演示时观众看的是投影的电脑屏幕。以前 AI 只在手机算、
+     * 只在手表上显示一行字，大屏上完全看不到"AI 在干什么"。现在电脑把这份
+     * 摘要存下来画成「AI 参谋」面板——设备怎么动、AI 怎么想，同一个屏幕看完。
+     * 也正好体现"端-边协同"：AI 在手机，设备在电脑，手表只负责给人看。
+     */
+    private fun aiReport(): JSONObject {
+        val o = JSONObject()
+        o.put("enabled", aiEnabled)
+        val s = lastStatus ?: return o
+        o.put("temp", s.optDouble("temp", 0.0))
+        o.put("gas", s.optDouble("gas", 0.0))
+        o.put("press", s.optDouble("press", 0.0))
+        o.put("level", s.optDouble("level", 0.0))
+        o.put("temp_slope", Math.round(slopeOf { it.temp } * 100) / 100.0)
+        o.put("gas_slope", Math.round(slopeOf { it.gas } * 100) / 100.0)
+        o.put("temp_eta", etaTempSeconds())
+        o.put("gas_eta", etaTo({ it.gas }, GAS_LIMIT))
+        o.put("press_eta", etaTo({ it.press }, PRESS_LIMIT))
+        val risk = riskScore()
+        o.put("risk", risk)
+        o.put("advice", adviceText(risk))
+        return o
     }
 
     /** 联锁预检：明显违规的指令不发往设备，直接回执原因 */
@@ -471,6 +603,8 @@ class GatewayCore(
      * 没有工况（还没同步上来）时不提案：宁可直行，也不给一条编不出来的依据。
      */
     private fun buildProposal(code: String): Prop? {
+        // AI 辅助关闭：不走确认卡，只留硬联锁（设计文档 §4.5 的降级路径）
+        if (!aiEnabled) return null
         val s = lastStatus ?: return null
         return when (code) {
             "A22" -> if (s.optBoolean("heat", false)) null

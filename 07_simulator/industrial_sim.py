@@ -190,6 +190,8 @@ class Plant:
         self.alarm = 0
         self.last_beat = time.time()
         self.lost = False
+        self.ai: dict = {}              # 手机回传的 AI 摘要（只给 HMI 看）
+        self.ai_ts = 0.0
         self.events: list[dict] = []
         self.boot_ts = time.time()
 
@@ -232,6 +234,18 @@ class Plant:
     def recent_events(self, n: int = 12) -> list[dict]:
         with self.lock:
             return list(self.events[-n:])
+
+    # ── AI 摘要（手机算、随 /sync 回传，只服务 HMI 大屏）─────
+    def set_ai(self, ai: dict) -> None:
+        with self.lock:
+            self.ai = dict(ai)
+            self.ai_ts = time.time()
+
+    def ai_view(self) -> dict:
+        with self.lock:
+            d = dict(self.ai)
+            d["age_ms"] = int((time.time() - self.ai_ts) * 1000) if self.ai_ts else -1
+            return d
 
     # ── 报警计算 ──────────────────────────────────────────
     def _calc_alarm(self) -> None:
@@ -519,7 +533,15 @@ def remote_loop(url: str, quiet: bool) -> None:
                 PLANT.last_beat = time.time()
                 PLANT.lost = False
 
-            for c in reply.get("cmds", []):
+            # 响应体两种都认：老版是纯数组 [cmds]，新版是 {"cmds": [...], "ai": {...}}
+            if isinstance(reply, list):
+                cmds, ai = reply, None
+            else:
+                cmds, ai = reply.get("cmds", []), reply.get("ai")
+            if isinstance(ai, dict):
+                PLANT.set_ai(ai)          # AI 摘要只给 HMI 大屏用，不进终端链路
+
+            for c in cmds:
                 cid = c.get("id", 0)
                 action = str(c.get("action", ""))
                 ok, text = PLANT.command(action)
@@ -637,7 +659,9 @@ class HmiHandler(BaseHTTPRequestHandler):
                 self._send({"error": "hmi.html 读不到：%s" % e}, 500)
             return
         if self.path.startswith("/api/state"):
-            self._send({"status": PLANT.snapshot(), "events": PLANT.recent_events(12)})
+            self._send({"status": PLANT.snapshot(),
+                        "events": PLANT.recent_events(12),
+                        "ai": PLANT.ai_view()})
             return
         self._send({"error": "not found"}, 404)
 

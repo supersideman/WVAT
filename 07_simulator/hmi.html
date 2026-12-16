@@ -74,6 +74,16 @@
   .pill.on{color:#0b2b26;background:var(--accent);border-color:var(--accent)}
   .pill.warn{color:#2b1f00;background:var(--warn);border-color:var(--warn)}
   .trend{margin-top:8px}
+  /* AI 参谋面板（数据来自手机，随 /sync 回传）*/
+  .aibox{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .aibox.off{border-color:#5a4a1d}
+  .aibox.off .advice{color:var(--dim)}
+  .airow{display:flex;justify-content:space-between;font-size:13px;padding:2px 0}
+  .airow .k{color:var(--dim)}
+  .airow .v{font-variant-numeric:tabular-nums}
+  .rbar{height:6px;background:#0d1319;border-radius:3px;margin:6px 0 8px;overflow:hidden}
+  .rbar i{display:block;height:100%;width:0;background:var(--accent);border-radius:3px}
+  .advice{font-size:13px;color:var(--warn)}
   canvas{width:100%;height:110px;display:block}
   /* 参数面板 */
   .params{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px}
@@ -221,6 +231,17 @@
     </div>
 
     <div class="trend"><canvas id="trend" width="600" height="110"></canvas></div>
+
+    <h2 style="margin-top:14px">AI 参谋 <span style="font-weight:400">（手机端计算，随同步回传）</span></h2>
+    <div id="ai-box" class="aibox">
+      <div class="airow"><span class="k">状态</span><span id="ai-state" class="v">—</span></div>
+      <div class="airow"><span class="k">温度趋势</span><span id="ai-temp" class="v">—</span></div>
+      <div class="airow"><span class="k">气体趋势</span><span id="ai-gas" class="v">—</span></div>
+      <div class="airow"><span class="k">压力趋势</span><span id="ai-press" class="v">—</span></div>
+      <div class="airow"><span class="k">风险分</span><span class="v"><b id="ai-risk">—</b>/100</span></div>
+      <div class="rbar"><i id="ai-riskbar"></i></div>
+      <div id="ai-advice" class="advice">—</div>
+    </div>
 
     <h2 style="margin-top:14px">工艺参数（演示可调）</h2>
     <div class="params" id="params"></div>
@@ -373,6 +394,8 @@ async function poll() {
   const s = data.status;
   last = s;
 
+  renderAi(data.ai || {});
+
   // 读数卡
   $('v-temp').textContent = s.temp.toFixed(1);
   $('v-press').textContent = s.press.toFixed(2);
@@ -459,6 +482,49 @@ async function poll() {
   }
 
   $('clock').textContent = new Date().toLocaleTimeString();
+}
+
+// ── AI 参谋面板：数据是手机算完随 /sync 回传的（仿真器只负责存和显示）──
+function trendText(slope, unit, eta) {
+  let s = (slope === undefined || slope === null) ? ''
+        : (slope > 0 ? '+' : '') + Number(slope).toFixed(2) + ' ' + unit;
+  if (eta === 0) s += (s ? ' · ' : '') + '已超限';
+  else if (eta && eta > 0) s += (s ? ' · ' : '') + '预计 ' + eta + ' 秒后超限';
+  return s || '平稳';
+}
+
+function renderAi(ai) {
+  const box = $('ai-box');
+  const stale = ai.age_ms === undefined || ai.age_ms < 0 || ai.age_ms > 5000;
+  if (stale) {
+    box.classList.remove('off');
+    $('ai-state').textContent = '等待手机 AI…';
+    $('ai-temp').textContent = $('ai-gas').textContent = $('ai-press').textContent = '—';
+    $('ai-risk').textContent = '—';
+    $('ai-riskbar').style.width = '0';
+    $('ai-advice').textContent = '手机没回传 AI 摘要（确认手机 App 在跑、且已连上手表）';
+    return;
+  }
+  if (ai.enabled === false) {
+    box.classList.add('off');
+    $('ai-state').textContent = 'AI 辅助已关闭（只剩硬联锁）';
+    $('ai-temp').textContent = $('ai-gas').textContent = $('ai-press').textContent = '—';
+    $('ai-risk').textContent = '—';
+    $('ai-riskbar').style.width = '0';
+    $('ai-advice').textContent = '关闭时：无趋势预警、无确认卡提案；硬联锁照常拦截危险操作';
+    return;
+  }
+  box.classList.remove('off');
+  $('ai-state').textContent = 'AI 辅助在线';
+  $('ai-temp').textContent = trendText(ai.temp_slope, '℃/s', ai.temp_eta);
+  $('ai-gas').textContent = trendText(ai.gas_slope, 'ppm/s', ai.gas_eta);
+  $('ai-press').textContent = trendText(null, '', ai.press_eta);
+  const risk = Number(ai.risk || 0);
+  $('ai-risk').textContent = risk;
+  const bar = $('ai-riskbar');
+  bar.style.width = Math.max(0, Math.min(100, risk)) + '%';
+  bar.style.background = risk >= 70 ? 'var(--danger)' : (risk >= 40 ? 'var(--warn)' : 'var(--accent)');
+  $('ai-advice').textContent = ai.advice || '—';
 }
 
 function setBar(id, frac, over) {

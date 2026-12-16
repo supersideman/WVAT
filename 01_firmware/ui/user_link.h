@@ -80,7 +80,7 @@ typedef struct {
     unsigned long last_ms;                 /* 最近一次收到的 tick；0 = 从未收到 */
 
     /* AI 辅助层推来的预警（手机端算好，手表只负责显示）*/
-    int ai_kind;                           /* 0=无 1=温度预计超限 2=其他 */
+    int ai_kind;                           /* 0=无 1=温度预计超限 2=其他 3=AI 辅助不可用 */
     int ai_val;                            /* kind=1 时为预计剩余秒数 */
     unsigned long ai_ms;                   /* 收到时刻；用于判过期 */
 } link_io_t;

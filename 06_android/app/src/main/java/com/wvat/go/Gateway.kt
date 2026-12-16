@@ -57,6 +57,19 @@ object Gateway {
     fun isConnected(): Boolean = connected
 
     /**
+     * AI 辅助总开关（演示降级用）。
+     * 写进设置 + 通知运行中的网关：关掉后预警/提案停发，硬联锁照旧。
+     */
+    fun setAiEnabled(on: Boolean) {
+        Settings.setAiEnabled(on)
+        core?.applyAiEnabled(on)
+        log(if (on) "AI 辅助：已开启（趋势预警 + 确认卡提案）"
+            else "AI 辅助：已关闭（只剩硬联锁，预测与提案停发）")
+    }
+
+    fun isAiEnabled(): Boolean = Settings.aiEnabled()
+
+    /**
      * 建立连接并启动网关。调用方（Activity）负责先拿到已配对的 BluetoothDevice。
      * 连接成功后会自动拉起前台服务，保证转后台不被杀。
      */

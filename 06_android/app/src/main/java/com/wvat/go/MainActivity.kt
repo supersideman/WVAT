@@ -29,6 +29,7 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private lateinit var connectBtn: Button
     private lateinit var infoView: TextView
+    private lateinit var aiBtn: Button
 
     private val logLines = ArrayDeque<String>()
 
@@ -45,6 +46,7 @@ class MainActivity : Activity() {
         Gateway.logListener = { msg -> appendLog(msg) }
         statusView.text = Gateway.state
         updateConnectButton()
+        aiBtn.text = aiLabel()
     }
 
     override fun onStop() {
@@ -98,6 +100,16 @@ class MainActivity : Activity() {
         btnRow.addView(wxBtn)
         root.addView(btnRow)
 
+        // AI 辅助开关：演示"有 AI / 没 AI"的对照（硬联锁不受影响）
+        aiBtn = Button(this).apply {
+            text = aiLabel()
+            setOnClickListener {
+                Gateway.setAiEnabled(!Gateway.isAiEnabled())
+                aiBtn.text = aiLabel()
+            }
+        }
+        root.addView(aiBtn)
+
         root.addView(Button(this).apply {
             text = "清空日志"
             setOnClickListener {
@@ -141,6 +153,9 @@ class MainActivity : Activity() {
     private fun updateConnectButton() {
         connectBtn.text = if (Gateway.isConnected()) "断开" else "连接手表"
     }
+
+    private fun aiLabel(): String =
+        if (Gateway.isAiEnabled()) "AI 辅助：开（点此关闭）" else "AI 辅助：关（点此开启）"
 
     // ───────────────── 选设备 ─────────────────
 
