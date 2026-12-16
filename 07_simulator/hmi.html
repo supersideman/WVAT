@@ -115,7 +115,7 @@
         <clipPath id="clipTank"><rect x="148" y="58" width="224" height="234" rx="8"/></clipPath>
       </defs>
 
-      <!-- 循环泵回路 -->
+      <!-- 进料泵回路 -->
       <path class="pipe" d="M160 292 L160 352 L110 352"/>
       <path class="pipe" d="M70 352 L30 352 L30 84 L140 84"/>
       <path id="flowLoop" class="pipeflow" d="M160 292 L160 352 L110 352 M70 352 L30 352 L30 84 L140 84"/>
@@ -186,7 +186,7 @@
       <text class="lbl" x="6" y="140">进气</text>
       <text class="lbl" x="486" y="140">排气</text>
       <text class="lbl-b" x="196" y="40">工艺舱（最高 95℃ / 3.0MPa）</text>
-      <text class="lbl" x="24" y="378">循环泵</text>
+      <text class="lbl" x="24" y="378">进料泵</text>
       <text class="lbl" x="150" y="408" id="tState">加热 停</text>
     </svg>
   </section>
@@ -254,12 +254,13 @@ const P = {  // 参数表：key -> [标签, 单位, 最小, 最大, 步长]
   heat_rate:      ['加热功率', '℃/s', 0.1, 8, 0.1],
   cool_k:         ['散热系数', '/s', 0, 0.5, 0.01],
   heat_stop:      ['硬保护温度', '℃', 60, 115, 1],
-  pump_flow:      ['泵抽液', '%/s', 0.1, 6, 0.1],
-  pump_press:     ['泵打压', 'MPa/s', 0, 0.3, 0.005],
-  pump_min_level: ['允许启泵液位', '%', 0, 30, 1],
+  pump_flow:      ['进料流量', '%/s', 0.1, 6, 0.1],
+  pump_press:     ['泵压', 'MPa/s', 0, 0.3, 0.005],
+  pump_max_level: ['防溢流液位', '%', 80, 100, 1],
   heat_min_level: ['干烧保护液位', '%', 0, 30, 1],
-  in_flow:        ['进气补液', '%/s', 0, 4, 0.1],
+  evap_level:     ['加热蒸发', '%/s', 0, 2, 0.05],
   in_gas:         ['进气带气', 'ppm/s', 0, 15, 0.5],
+  in_press:       ['进气升压', 'MPa/s', 0, 0.2, 0.005],
   out_press:      ['排气泄压', 'MPa/s', 0, 0.4, 0.01],
   out_gas:        ['排气排毒', 'ppm/s', 0, 15, 0.5],
   vapor:          ['加热挥发', 'ppm/s', 0, 8, 0.5],

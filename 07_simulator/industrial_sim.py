@@ -8,7 +8,7 @@
 
 它模拟的对象（一个**真空/密闭热处理舱**，人员禁入）
 ====================================================
-    执行器：循环泵 / 加热器 / 进气阀 / 排气阀
+    执行器：进料泵 / 加热器 / 进气阀 / 排气阀
     传感器：舱内温度 / 压力 / 液位 / 气体浓度
     禁入原因：高温 + 有毒气体
     （这套 4 执行器 + 4 传感器的组合也适合：反应釜、涂装烘干炉、危化品储罐）
@@ -23,11 +23,12 @@
 物理模型（都是可调参数，常量只是默认值）
 ========================================
     加热：temp += heat_rate * dt（有液位时），否则向 ambient 散热
-    泵  ：液位 -= pump_flow * dt，压力 += pump_press * dt（有液位才打压）
-    进气：液位 += in_flow * dt，气体 += in_gas * dt
+    泵  ：液位 += pump_flow * dt，压力 += pump_press * dt（进料泵，不是循环）
+    加热：同时蒸发（液位 -= evap_level * dt）与挥发（气体 += vapor * dt）
+    进气：气体 += in_gas * dt，压力 += in_press * dt（**只加气，不补液**）
     排气：压力 -= out_press * dt，气体 -= out_gas * dt
     热胀：压力随加热增量上升（thermal_press）
-    挥发/泄漏：气体来源（vapor / leak），默认 0，演示时可加
+    渗漏：气体来源（leak），默认 0，演示时可加
     演示倍速 time_scale：只放大步长，不改物理
 
 接口（HTTP + JSON，纯标准库，零依赖）
@@ -46,7 +47,7 @@
 
 动作名
 ======
-    pump_on / pump_off        循环泵
+    pump_on / pump_off        进料泵（补液）
     heat_on / heat_off        加热器
     in_open / in_close        进气阀
     out_open / out_close      排气阀
@@ -91,19 +92,21 @@ DEFAULT_PARAMS = {
     "heat_rate": 1.6,        # 满功率升温速率 ℃/s
     "cool_k": 0.03,          # 散热系数（每秒向环境温度靠拢的比例）
     "heat_stop": 95.0,       # 温度硬保护：到时自动切加热 ℃
-    # 泵
-    "pump_flow": 2.2,        # 抽液速率 %/s
-    "pump_press": 0.045,     # 打压速率 MPa/s
-    "pump_min_level": 5.0,   # 低于此值禁止启泵
-    "heat_min_level": 8.0,   # 干烧保护：低于此值禁止加热
-    # 进气
-    "in_flow": 1.2,          # 补液速率 %/s
+    # 进料泵（A21）：把液体泵进舱内 —— 不是"循环"，也不抽液
+    "pump_flow": 2.0,        # 送液速率 %/s
+    "pump_press": 0.045,     # 泵压 MPa/s
+    "pump_max_level": 98.0,  # 液位到此禁止启泵（防溢流）
+    # 干烧保护 + 加热的副作用
+    "heat_min_level": 8.0,   # 液位低于此值禁止加热
+    "evap_level": 0.25,      # 加热时蒸发掉液位 %/s
+    "vapor": 0.3,            # 加热时物料挥发 ppm/s
+    # 进气阀（A23）：通工艺气体 —— 只加气、带压，不碰液位
     "in_gas": 2.2,           # 带入气体 ppm/s
-    # 排气
+    "in_press": 0.02,        # 供气带压 MPa/s
+    # 排气阀（A27）：泄压 + 把气体带走
     "out_press": 0.09,       # 泄压速率 MPa/s
     "out_gas": 3.0,          # 排出气体 ppm/s
-    # 过程
-    "vapor": 0.0,            # 加热时物料挥发 ppm/s（默认 0）
+    # 其他过程量
     "leak": 0.0,             # 环境渗漏 ppm/s（默认 0）
     "thermal_press": 0.0015, # 热胀系数 MPa/℃（升温会涨压）
     # 报警阈值
@@ -124,10 +127,11 @@ PARAM_RANGE = {
     "heat_stop": (60.0, 115.0),
     "pump_flow": (0.1, 6.0),
     "pump_press": (0.0, 0.3),
-    "pump_min_level": (0.0, 30.0),
+    "pump_max_level": (80.0, 100.0),
     "heat_min_level": (0.0, 30.0),
-    "in_flow": (0.0, 4.0),
+    "evap_level": (0.0, 2.0),
     "in_gas": (0.0, 15.0),
+    "in_press": (0.0, 0.2),
     "out_press": (0.0, 0.4),
     "out_gas": (0.0, 15.0),
     "vapor": (0.0, 8.0),
@@ -293,32 +297,41 @@ class Plant:
                 self.in_valve = self.out_valve = False
 
             # 加热：有液位才升温，否则向环境温度散热
+            #   加热同时会蒸发（液位↓）和挥发（气体↑）——这是过程副作用，不是执行器
+            #   直接改出来的（2026-12-16 改：原来"进气阀补液"把进气/补液混成一个阀，
+            #   语义不对，故拆开：进料泵负责液位、进气阀只管气体）
             dtemp = 0.0
             if self.heat and self.level > p["heat_min_level"]:
                 dtemp = p["heat_rate"] * dt
                 self.temp += dtemp
-                if p["vapor"] > 0:                      # 物料挥发（默认 0）
+                self.level -= p["evap_level"] * dt      # 蒸发
+                if p["vapor"] > 0:
                     self.gas += p["vapor"] * dt
             else:
                 self.temp -= (self.temp - p["ambient"]) * p["cool_k"] * dt
 
-            # 液位：进气阀补液，泵抽走
-            if self.in_valve:
-                self.level += p["in_flow"] * dt
+            # 液位：进料泵把液体送进舱内
             if self.pump:
-                self.level -= p["pump_flow"] * dt
+                self.level += p["pump_flow"] * dt
             self.level = max(0.0, min(100.0, self.level))
 
-            # 压力：泵打压；排气阀泄压；升温热胀
-            if self.pump and self.level > p["pump_min_level"]:
+            # 防溢流：液位到顶自动停泵（硬保护，和 95℃ 切加热同一类）
+            if self.pump and self.level >= 100.0:
+                self.pump = False
+                self.log("safety", "液位 100% → 防溢流自动停泵")
+
+            # 压力：泵打压；进气带压；排气阀泄压；升温热胀
+            if self.pump:
                 self.press += p["pump_press"] * dt
+            if self.in_valve:
+                self.press += p["in_press"] * dt
             if self.out_valve:
                 self.press -= p["out_press"] * dt
             if dtemp:
                 self.press += p["thermal_press"] * dtemp
             self.press = max(0.0, min(6.0, self.press))
 
-            # 气体：进气带进来，排气带走，另有渗漏
+            # 气体：进气带进来，排气带走，另有挥发（上面）与渗漏
             if self.in_valve:
                 self.gas += p["in_gas"] * dt
             if self.out_valve:
@@ -349,16 +362,16 @@ class Plant:
                 return False, "急停中，需先复位"
 
             if action == "pump_on":
-                if self.level <= p["pump_min_level"]:
-                    return False, "液位过低（%.0f%%），禁止启动泵" % self.level
+                if self.level >= p["pump_max_level"]:
+                    return False, "液位 %.0f%% 已满，禁止启动进料泵（溢流风险）" % self.level
                 self.pump = True
-                self.log("cmd", "循环泵 启动")
-                return True, "循环泵已启动"
+                self.log("cmd", "进料泵 启动")
+                return True, "进料泵已启动"
 
             if action == "pump_off":
                 self.pump = False
-                self.log("cmd", "循环泵 停止")
-                return True, "循环泵已停止"
+                self.log("cmd", "进料泵 停止")
+                return True, "进料泵已停止"
 
             if action == "heat_on":
                 if self.level <= p["heat_min_level"]:

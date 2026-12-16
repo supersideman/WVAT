@@ -98,7 +98,7 @@ static const char *intent_name(ui_icon_t kind)
 {
     switch (kind) {
     case UI_ICON_HEAT:    return "加热器 启动";
-    case UI_ICON_PUMP:    return "循环泵 启动";
+    case UI_ICON_PUMP:    return "进料泵 启动";
     case UI_ICON_RESET:   return "系统 复位";
     case UI_ICON_VALVE:   return "进气阀";
     case UI_ICON_EXHAUST: return "排气阀";

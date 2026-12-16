@@ -24,7 +24,7 @@ import java.util.Calendar
  *   ⑥ 天气   每 5 分钟（日期页用，保留）
  *   ⑦ 参谋   高风险启动类动作 → 先回 OV+AP 提案，人点了确认（,OK）才下发
  *
- * 动作码映射：A21 循环泵 / A22 加热 / A23 进气阀 / A24 查询 / A25 报警确认 /
+ * 动作码映射：A21 进料泵 / A22 加热 / A23 进气阀 / A24 查询 / A25 报警确认 /
  *             A26 复位 / A27 排气阀 / A99 急停
  */
 class GatewayCore(
@@ -44,6 +44,7 @@ class GatewayCore(
         private const val SYNC_ALIVE_MS = 5_000L     // 设备多久没同步算失联
         private const val TEMP_LIMIT = 85.0          // 与仿真器阈值一致（趋势预测用）
         private const val LEVEL_MIN = 8.0            // 干烧保护下限（与仿真器一致）
+        private const val PUMP_FULL_LEVEL = 98.0     // 进料泵防溢流上限（与仿真器一致）
         private const val AI_MIN_INTERVAL_MS = 3_000L
         private const val IO_INTERVAL_MS = 1_000L    // 工况帧限速：1 秒一帧
     }
@@ -341,8 +342,9 @@ class GatewayCore(
         if (code == "A22" && !s.optBoolean("heat", false) && level < LEVEL_MIN) {
             return "液位 %.0f%% 低于 8%% 安全下限，拒绝加热（干烧风险）".format(level)
         }
-        if (code == "A21" && !s.optBoolean("pump", false) && level < 5.0) {
-            return "液位 %.0f%% 过低，禁止启动泵".format(level)
+        // 进料泵是"往舱里补液"，不是抽液：禁止条件是液位太满（溢流风险）
+        if (code == "A21" && !s.optBoolean("pump", false) && level >= PUMP_FULL_LEVEL) {
+            return "液位 %.0f%% 已满，禁止启动进料泵（溢流风险）".format(level)
         }
         return null
     }
@@ -477,8 +479,8 @@ class GatewayCore(
                                  Math.round(s.optDouble("temp", 0.0)).toInt(),
                                  TEMP_LIMIT.toInt()))
             "A21" -> if (s.optBoolean("pump", false)) null
-                     else Prop(1, "液位%.0f%% 可启动；泵会抽液并升压，注意 %.0f%% 下限"
-                         .format(s.optDouble("level", 0.0), LEVEL_MIN))
+                     else Prop(1, "液位%.0f%% 可启动；进料泵会补液并升压，注意 %.0f%% 防溢流"
+                         .format(s.optDouble("level", 0.0), PUMP_FULL_LEVEL))
             "A26" -> Prop(0, "将停止全部执行器、清除报警与确认状态")
             else -> null
         }

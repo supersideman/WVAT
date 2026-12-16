@@ -37,7 +37,7 @@ class Actions(private val ctx: Context) {
         // ⚠️ 这几个分支**已经走不到了**：工业码先经过 GatewayCore.industrialAction()
         //    转成设备动作名（A21~A23/A25~A27/A99 全部命中），轮不到这里。
         //    文案保留只为"万一哪天通路改了"有个兜底，语义已按工业场景对齐。
-        "A21" -> pending("循环泵启停")
+        "A21" -> pending("进料泵启停")
         "A22" -> pending("加热器启停")
         "A23" -> pending("进气阀开关")
         "A24" -> status()          // 查询状态：阶段 0 先返回手机侧信息，阶段 2 换成现场数据
