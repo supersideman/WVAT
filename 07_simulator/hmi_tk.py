@@ -225,6 +225,17 @@ class SimGui:
                                      state=tk.HIDDEN)
             self._flames.append((outer, inner, cx))
 
+        # 出料管（溶液多了 AI 会开它排液；虚线高亮 = 正在排）
+        c.create_line(420, 360, 420, 470, fill=LINE, width=8)
+        self.flow_drain = c.create_line(420, 360, 420, 470, fill=ACCENT, width=3,
+                                        dash=(8, 10), state=tk.HIDDEN)
+        c.create_text(432, 420, text="出料", anchor="w", fill=DIM, font=FONT_S)
+
+        # 制冷机（温度高了给个制冷）：亮起 = 制冷中
+        self.cool_box = c.create_rectangle(410, 500, 520, 548, fill=CARD,
+                                           outline=LINE, width=2)
+        self.cool_txt = c.create_text(465, 524, text="制冷机 停", fill=DIM, font=FONT_S)
+
         # 标注
         c.create_text(8, 180, text="进气", anchor="w", fill=DIM, font=FONT_S)
         c.create_text(592, 180, text="排气", anchor="e", fill=DIM, font=FONT_S)
@@ -276,8 +287,9 @@ class SimGui:
         f = tk.Frame(parent, bg=BG)
         f.pack(fill=tk.X, pady=(8, 0))
         self._pills = {}
-        for key, name in [("pump", "泵"), ("heat", "加热"), ("in_valve", "进气"),
-                          ("out_valve", "排气"), ("ack", "报警"), ("lost", "终端")]:
+        for key, name in [("pump", "进料"), ("heat", "加热"), ("in_valve", "进气"),
+                          ("out_valve", "排气"), ("cool", "制冷"), ("drain", "出料"),
+                          ("ack", "报警"), ("lost", "终端")]:
             lbl = tk.Label(f, text=name + " —", bg=CARD, fg=DIM, font=FONT_S,
                            padx=8, pady=2)
             lbl.pack(side=tk.LEFT, padx=(0, 6))
@@ -313,7 +325,9 @@ class SimGui:
     def _build_buttons(self, parent) -> None:
         f = tk.Frame(parent, bg=BG)
         f.pack(fill=tk.X, pady=(8, 0))
-        btns = [("泵 开", "pump_on"), ("泵 停", "pump_off"),
+        btns = [("进料 开", "pump_on"), ("进料 停", "pump_off"),
+                ("出料 开", "drain_on"), ("出料 停", "drain_off"),
+                ("制冷 开", "cool_on"), ("制冷 停", "cool_off"),
                 ("加热 开", "heat_on"), ("加热 停", "heat_off"),
                 ("进气 开", "in_open"), ("进气 关", "in_close"),
                 ("排气 开", "out_open"), ("排气 关", "out_close")]
@@ -458,9 +472,10 @@ class SimGui:
             self.lbl_alarm.config(text="运行正常", bg="#0d241f", fg=ACCENT)
 
         # 胶囊
-        for key, name, on in [("pump", "泵", s["pump"]), ("heat", "加热", s["heat"]),
+        for key, name, on in [("pump", "进料", s["pump"]), ("heat", "加热", s["heat"]),
                               ("in_valve", "进气", s["in_valve"]),
-                              ("out_valve", "排气", s["out_valve"])]:
+                              ("out_valve", "排气", s["out_valve"]),
+                              ("cool", "制冷", s["cool"]), ("drain", "出料", s["drain"])]:
             self._pills[key].config(text=name + (" 运行" if on else " 停"),
                                     bg=ACCENT if on else CARD,
                                     fg="#0b2b26" if on else DIM)
@@ -484,9 +499,21 @@ class SimGui:
         self.cv.coords(self.wave, 148, y, 452, y)
         self.cv.itemconfig(self.gas_rect, state=tk.NORMAL if s["gas"] > lim["gas"] * 0.1 else tk.HIDDEN)
         self.cv.itemconfig(self.gas_rect, stipple="gray25" if s["gas"] > lim["gas"] * 0.5 else "gray12")
+        def onoff(b):
+            return "运行" if b else "停"
         self.cv.itemconfig(self.cv_state,
-                           text="加热 %s · 泵 %s" % ("运行" if s["heat"] else "停",
-                                                   "运行" if s["pump"] else "停"))
+                           text="加热 %s · 进料 %s · 制冷 %s · 出料 %s" % (
+                               onoff(s["heat"]), onoff(s["pump"]),
+                               onoff(s["cool"]), onoff(s["drain"])))
+
+        # 出料管高亮 / 制冷机亮灯
+        self.cv.itemconfig(self.flow_drain, state=tk.NORMAL if s["drain"] else tk.HIDDEN)
+        self.cv.itemconfig(self.cool_box,
+                           fill="#12384f" if s["cool"] else CARD,
+                           outline="#4a9eff" if s["cool"] else LINE)
+        self.cv.itemconfig(self.cool_txt,
+                           text="制冷机 运行" if s["cool"] else "制冷机 停",
+                           fill="#7fd8e6" if s["cool"] else DIM)
 
         for group, on, color in ((self.v_in, s["in_valve"], ACCENT),
                                  (self.v_out, s["out_valve"], ACCENT)):

@@ -8,7 +8,7 @@
 
 它模拟的对象（一个**真空/密闭热处理舱**，人员禁入）
 ====================================================
-    执行器：进料泵 / 加热器 / 进气阀 / 排气阀
+    执行器：进料泵 / 出料泵 / 加热器 / 制冷机 / 进气阀 / 排气阀
     传感器：舱内温度 / 压力 / 液位 / 气体浓度
     禁入原因：高温 + 有毒气体
     （这套 4 执行器 + 4 传感器的组合也适合：反应釜、涂装烘干炉、危化品储罐）
@@ -24,6 +24,8 @@
 ========================================
     加热：temp += heat_rate * dt（有液位时），否则向 ambient 散热
     泵  ：液位 += pump_flow * dt，压力 += pump_press * dt（进料泵，不是循环）
+    出料：液位 -= drain_flow * dt（溶液多了往外排）
+    制冷：temp -= cool_rate * dt，最低 cool_min（AI 恢复"温度高了给个制冷"）
     加热：同时蒸发（液位 -= evap_level * dt）与挥发（气体 += vapor * dt）
     进气：气体 += in_gas * dt，压力 += in_press * dt（**只加气，不补液**）
     排气：压力 -= out_press * dt，气体 -= out_gas * dt
@@ -48,7 +50,9 @@
 动作名
 ======
     pump_on / pump_off        进料泵（补液）
+    drain_on / drain_off      出料泵（排液）
     heat_on / heat_off        加热器
+    cool_on / cool_off        制冷机
     in_open / in_close        进气阀
     out_open / out_close      排气阀
     ack                       报警确认
@@ -92,10 +96,14 @@ DEFAULT_PARAMS = {
     "heat_rate": 1.6,        # 满功率升温速率 ℃/s
     "cool_k": 0.03,          # 散热系数（每秒向环境温度靠拢的比例）
     "heat_stop": 95.0,       # 温度硬保护：到时自动切加热 ℃
+    "cool_rate": 1.5,        # 制冷速率 ℃/s（制冷机开时）
+    "cool_min": 20.0,        # 制冷下限 ℃（冷媒温度，降不到更低）
     # 进料泵（A21）：把液体泵进舱内 —— 不是"循环"，也不抽液
     "pump_flow": 2.0,        # 送液速率 %/s
     "pump_press": 0.045,     # 泵压 MPa/s
     "pump_max_level": 98.0,  # 液位到此禁止启泵（防溢流）
+    # 出料泵：溶液多了就往舱外排
+    "drain_flow": 2.2,       # 出料速率 %/s
     # 干烧保护 + 加热的副作用
     "heat_min_level": 8.0,   # 液位低于此值禁止加热
     "evap_level": 0.25,      # 加热时蒸发掉液位 %/s
@@ -125,9 +133,12 @@ PARAM_RANGE = {
     "heat_rate": (0.1, 8.0),
     "cool_k": (0.0, 0.5),
     "heat_stop": (60.0, 115.0),
+    "cool_rate": (0.1, 6.0),
+    "cool_min": (5.0, 40.0),
     "pump_flow": (0.1, 6.0),
     "pump_press": (0.0, 0.3),
     "pump_max_level": (80.0, 100.0),
+    "drain_flow": (0.1, 6.0),
     "heat_min_level": (0.0, 30.0),
     "evap_level": (0.0, 2.0),
     "in_gas": (0.0, 15.0),
@@ -178,6 +189,8 @@ class Plant:
         self.heat = False
         self.in_valve = False
         self.out_valve = False
+        self.cool = False          # 制冷机（AI 恢复 / 面板手动）
+        self.drain = False         # 出料泵（液位偏高时排液）
 
         # 传感器（初值：舱内已有一点温度，液位中等）
         self.temp = 28.0
@@ -309,6 +322,7 @@ class Plant:
             if self.estop:
                 self.pump = self.heat = False
                 self.in_valve = self.out_valve = False
+                self.cool = self.drain = False
 
             # 加热：有液位才升温，否则向环境温度散热
             #   加热同时会蒸发（液位↓）和挥发（气体↑）——这是过程副作用，不是执行器
@@ -324,9 +338,19 @@ class Plant:
             else:
                 self.temp -= (self.temp - p["ambient"]) * p["cool_k"] * dt
 
-            # 液位：进料泵把液体送进舱内
+            # 制冷机：开则按 cool_rate 降温，最低到 cool_min
+            #   （AI 自动恢复"温度高了给个制冷"就靠这个执行器——原来模型只有加热、
+            #    没有降温手段，所以只能干等它慢慢散热，那就不是"恢复"而是"等"了）
+            if self.cool:
+                self.temp -= p["cool_rate"] * dt
+                if self.temp < p["cool_min"]:
+                    self.temp = p["cool_min"]
+
+            # 液位：进料泵加液，出料泵排液
             if self.pump:
                 self.level += p["pump_flow"] * dt
+            if self.drain:
+                self.level -= p["drain_flow"] * dt
             self.level = max(0.0, min(100.0, self.level))
 
             # 防溢流：液位到顶自动停泵（硬保护，和 95℃ 切加热同一类）
@@ -420,6 +444,26 @@ class Plant:
                 self.log("cmd", "排气阀 关闭")
                 return True, "排气阀已关闭"
 
+            if action == "cool_on":
+                self.cool = True
+                self.log("cmd", "制冷机 启动")
+                return True, "制冷机已启动（目标冷却到 %.0f℃）" % p["cool_min"]
+
+            if action == "cool_off":
+                self.cool = False
+                self.log("cmd", "制冷机 停止")
+                return True, "制冷机已停止"
+
+            if action == "drain_on":
+                self.drain = True
+                self.log("cmd", "出料泵 启动")
+                return True, "出料泵已启动"
+
+            if action == "drain_off":
+                self.drain = False
+                self.log("cmd", "出料泵 停止")
+                return True, "出料泵已停止"
+
             if action == "ack":
                 self.acknowledged = True
                 self.log("cmd", "报警已确认")
@@ -429,6 +473,7 @@ class Plant:
                 self.estop = False
                 self.pump = self.heat = False
                 self.in_valve = self.out_valve = False
+                self.cool = self.drain = False
                 self.acknowledged = True
                 self.log("cmd", "系统复位")
                 return True, "已复位（全部停止）"
@@ -437,6 +482,7 @@ class Plant:
                 self.estop = True
                 self.pump = self.heat = False
                 self.in_valve = self.out_valve = False
+                self.cool = self.drain = False
                 self.log("safety", "急停触发：全部执行器停止")
                 return True, "急停已执行"
 
@@ -463,6 +509,8 @@ class Plant:
                 "heat": self.heat,
                 "in_valve": self.in_valve,
                 "out_valve": self.out_valve,
+                "cool": self.cool,
+                "drain": self.drain,
                 "alarm": self.alarm,
                 "alarm_text": self.alarm_text(),
                 "ack": self.acknowledged,

@@ -226,6 +226,8 @@
       <span class="pill" id="p-heat">加热 停</span>
       <span class="pill" id="p-in">进气 关</span>
       <span class="pill" id="p-out">排气 关</span>
+      <span class="pill" id="p-cool">制冷 停</span>
+      <span class="pill" id="p-drain">出料 停</span>
       <span class="pill" id="p-lost">终端 在线</span>
       <span class="pill" id="p-ack">报警未确认</span>
     </div>
@@ -255,6 +257,10 @@
       <button data-cmd="in_close">进气 关</button>
       <button data-cmd="out_open">排气 开</button>
       <button data-cmd="out_close">排气 关</button>
+      <button data-cmd="cool_on">制冷 开</button>
+      <button data-cmd="cool_off">制冷 停</button>
+      <button data-cmd="drain_on">出料 开</button>
+      <button data-cmd="drain_off">出料 停</button>
       <button data-cmd="ack">报警确认</button>
       <button data-cmd="reset">复位</button>
       <button data-cmd="estop" class="danger">急停</button>
@@ -426,6 +432,8 @@ async function poll() {
   pill('p-heat', s.heat, '加热');
   pill('p-in', s.in_valve, '进气');
   pill('p-out', s.out_valve, '排气');
+  pill('p-cool', s.cool, '制冷');
+  pill('p-drain', s.drain, '出料');
   $('p-lost').className = 'pill ' + (s.lost ? 'warn' : 'on');
   $('p-lost').textContent = s.lost ? '终端 失联' : '终端 在线';
   $('p-ack').className = 'pill ' + (s.alarm && s.ack ? 'on' : '');

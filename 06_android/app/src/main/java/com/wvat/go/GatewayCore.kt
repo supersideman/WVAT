@@ -51,8 +51,19 @@ class GatewayCore(
         private const val AI_MIN_INTERVAL_MS = 3_000L
         private const val AI_OFF_NOTIFY_MS = 5_000L  // AI 关闭时多久提醒一次手表
         private const val IO_INTERVAL_MS = 1_000L    // 工况帧限速：1 秒一帧
-        private const val RECOVER_TIMEOUT_MS = 120_000L  // AI 自动恢复最长多久
+        private const val RECOVER_TIMEOUT_MS = 180_000L  // AI 自动恢复最长多久
         private const val RECOVER_STEP_MS = 1_000L       // 恢复动作最小间隔
+        // 恢复的目标带（带滞回：越过 HIGH 才动，回到 OK 才停）
+        private const val REC_TEMP_HIGH = 70.0
+        private const val REC_TEMP_OK = 60.0
+        private const val REC_GAS_HIGH = 30.0
+        private const val REC_GAS_OK = 20.0
+        private const val REC_PRESS_HIGH = 2.5
+        private const val REC_PRESS_OK = 2.0
+        private const val REC_LEVEL_LOW = 30.0
+        private const val REC_LEVEL_LOW_OK = 35.0
+        private const val REC_LEVEL_HIGH = 85.0
+        private const val REC_LEVEL_HIGH_OK = 80.0
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -107,14 +118,20 @@ class GatewayCore(
     }
 
     // ── AI 自动恢复（A28）──────────────────────────────────
-    // 急停/异常之后按手表上的【AI恢复】：读当前工况，按"该复位就复位、液位低就补、
-    // 气/压高就排、加热就停"一步步处置，直到回到无报警的正常态。
-    // 不是无脑重置：每一步仍受设备的硬联锁约束；恢复不了就超时报错，交回给人。
+    // 急停/异常之后按手表上的【AI恢复】：读当前工况，**真的去操作设备**，直到
+    // 工况回到"正常带"：
+    //   温度高 → 开制冷机，等它真的降到目标（不是干等自然散热）
+    //   气体多 → 开排气阀，等浓度真的降下来
+    //   压力高 → 开排气阀泄压
+    //   溶液多 → 开出料泵排液；溶液少 → 开进料泵补液
+    //   另外先停加热、关进气阀、复位急停
+    // 每一步仍受设备硬联锁约束；恢复不了就超时报错，交回给人。
     @Volatile private var recovering = false
     private var recoverStart = 0L
     private var recoverReqId = 0
     private var recoverLast = 0L
     private var recoverNote = ""
+    private var recoverDid = false
 
     private fun startRecovery(reqId: Int) {
         if (!aiEnabled) {
@@ -127,6 +144,7 @@ class GatewayCore(
             return
         }
         recovering = true
+        recoverDid = false
         recoverStart = System.currentTimeMillis()
         recoverReqId = reqId
         recoverLast = 0L
@@ -152,44 +170,63 @@ class GatewayCore(
         val pump = s.optBoolean("pump")
         val inv = s.optBoolean("in_valve")
         val outv = s.optBoolean("out_valve")
+        val cool = s.optBoolean("cool", false)
+        val drain = s.optBoolean("drain", false)
         val temp = s.optDouble("temp", 0.0)
         val press = s.optDouble("press", 0.0)
         val level = s.optDouble("level", 0.0)
         val gas = s.optDouble("gas", 0.0)
 
-        // 全部恢复到正常态 → 收尾
-        if (!estop && !heat && !pump && !inv && !outv &&
-            level >= LEVEL_ALARM && temp < TEMP_LIMIT && gas < GAS_LIMIT && press < PRESS_LIMIT) {
-            recovering = false
-            val secs = (now - recoverStart) / 1000
-            send(OvProtocol.ack(recoverReqId, true, "AI 已恢复正常工况（用时 %d 秒）".format(secs)))
-            log("→ AI 自动恢复完成，用时 %d 秒".format(secs))
+        var action = ""
+        var note = ""
+        when {
+            estop -> { action = "reset"; note = "先复位急停" }
+            inv -> { action = "in_close"; note = "关闭进气阀" }
+            heat -> { action = "heat_off"; note = "停掉加热" }
+            temp >= REC_TEMP_HIGH && !cool ->
+                { action = "cool_on"; note = "温度偏高（%.0f℃），开制冷".format(temp) }
+            (gas >= REC_GAS_HIGH || press >= REC_PRESS_HIGH) && !outv ->
+                { action = "out_open"; note = "气体/压力偏高，开排气阀" }
+            level < REC_LEVEL_LOW && !pump ->
+                { action = "pump_on"; note = "液位偏低，进料泵补液" }
+            level > REC_LEVEL_HIGH && !drain ->
+                { action = "drain_on"; note = "液位偏高，出料泵排液" }
+            pump && level >= REC_LEVEL_LOW_OK ->
+                { action = "pump_off"; note = "液位已回升，停进料泵" }
+            cool && temp <= REC_TEMP_OK ->
+                { action = "cool_off"; note = "温度已降下来，停制冷" }
+            drain && level <= REC_LEVEL_HIGH_OK ->
+                { action = "drain_off"; note = "液位已回落，停出料泵" }
+            outv && gas < REC_GAS_OK && press < REC_PRESS_OK ->
+                { action = "out_close"; note = "气体/压力已回落，关排气阀" }
+        }
+
+        if (action.isEmpty()) {
+            // 没有动作可做：要么都回到正常带（收尾），要么在等物理过程（冷却/排气中）
+            val normal = !estop && !heat && !pump && !inv && !outv && !cool && !drain &&
+                temp < REC_TEMP_HIGH && gas < REC_GAS_HIGH && press < REC_PRESS_HIGH &&
+                level in REC_LEVEL_LOW..REC_LEVEL_HIGH
+            if (normal) {
+                recovering = false
+                val secs = (now - recoverStart) / 1000
+                if (recoverDid) {
+                    send(OvProtocol.ack(recoverReqId, true, "AI 已恢复正常工况（用时 %d 秒）".format(secs)))
+                    log("→ AI 自动恢复完成，用时 %d 秒".format(secs))
+                } else {
+                    send(OvProtocol.ack(recoverReqId, true, "当前工况已正常，无需恢复"))
+                    log("→ AI 检查：工况正常，无需恢复")
+                }
+            }
             return
         }
 
-        val step: Pair<String, String> = when {
-            estop -> "reset" to "先复位急停"
-            inv -> "in_close" to "先关闭进气阀"
-            heat -> "heat_off" to "先停掉加热"
-            level < LEVEL_ALARM && !pump -> "pump_on" to "液位偏低，进料泵补液"
-            (gas >= GAS_LIMIT || press >= PRESS_LIMIT) && !outv ->
-                "out_open" to "气体/压力偏高，打开排气阀"
-            pump && level >= LEVEL_ALARM + 5.0 -> "pump_off" to "液位已回升，停进料泵"
-            outv && gas < GAS_LIMIT * 0.8 && press < PRESS_LIMIT * 0.85 ->
-                "out_close" to "气体/压力已回落，关排气阀"
-            temp >= TEMP_LIMIT -> "" to "等待降温"
-            else -> "" to ""
-        }
-
-        val action = step.first
-        val note = step.second
         if (note.isNotEmpty() && note != recoverNote) {
             recoverNote = note
             send(OvProtocol.ack(recoverReqId, true, "AI 恢复中：$note"))
         }
-        if (action.isEmpty()) return
         if (now - recoverLast < RECOVER_STEP_MS) return
         recoverLast = now
+        recoverDid = true
         enqueue(recoverReqId, "A28", action)
         log("→ AI 恢复：$note（$action）")
     }

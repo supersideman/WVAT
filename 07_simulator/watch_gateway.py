@@ -439,8 +439,27 @@ class WatchGateway(threading.Thread):
                      s["alarm_text"] or "正常"), flush=True)
 
     # ── AI 自动恢复（A28）：与手机端 GatewayCore.recoveryTick 同一套规则 ──
-    RECOVER_TIMEOUT = 120.0
+    #
+    # 这是"仿真场景"里的恢复，不是把数据改回去：
+    #   温度高 → 开制冷机，等它真的降到目标（原来的模型只有加热没有制冷，
+    #            只能干等自然散热——那不是恢复，是等）
+    #   气体多 → 开排气阀，等浓度真的降下来
+    #   压力高 → 开排气阀泄压
+    #   溶液多 → 开出料泵排液；溶液少 → 开进料泵补液
+    #   另外先把加热/进气关掉、急停先复位
+    # 每一步都执行真实设备动作，用时间+物理把工况拉回"正常带"（带滞回）。
+    RECOVER_TIMEOUT = 180.0
     RECOVER_STEP = 1.0
+    REC_TEMP_HIGH = 70.0     # 高于此：开制冷
+    REC_TEMP_OK = 60.0       # 降到这以下：停制冷
+    REC_GAS_HIGH = 30.0      # 高于此：开排气
+    REC_GAS_OK = 20.0        # 降到这以下：关排气
+    REC_PRESS_HIGH = 2.5
+    REC_PRESS_OK = 2.0
+    REC_LEVEL_LOW = 30.0     # 低于此：进料
+    REC_LEVEL_LOW_OK = 35.0
+    REC_LEVEL_HIGH = 85.0    # 高于此：出料
+    REC_LEVEL_HIGH_OK = 80.0
 
     def _start_recovery(self, req_id: int) -> None:
         if not self.ai_enabled:
@@ -451,6 +470,7 @@ class WatchGateway(threading.Thread):
             self._ack(req_id, True, "AI 正在恢复中…")
             return
         self._recovering = True
+        self._rec_did = False
         self._rec_start = time.time()
         self._rec_req = req_id
         self._rec_last = 0.0
@@ -468,50 +488,64 @@ class WatchGateway(threading.Thread):
             self._log("→ ERR AI 恢复超时")
             return
 
-        estop = bool(s["estop"])
-        heat = bool(s["heat"])
-        pump = bool(s["pump"])
-        outv = bool(s["out_valve"])
-        inv = bool(s["in_valve"])
+        estop = bool(s["estop"]); heat = bool(s["heat"]); pump = bool(s["pump"])
+        inv = bool(s["in_valve"]); outv = bool(s["out_valve"])
+        cool = bool(s.get("cool", False)); drain = bool(s.get("drain", False))
         temp, press, level, gas = s["temp"], s["press"], s["level"], s["gas"]
 
-        if (not estop and not heat and not pump and not inv and not outv
-                and level >= LEVEL_ALARM and temp < TEMP_LIMIT
-                and gas < GAS_LIMIT and press < PRESS_LIMIT):
-            self._recovering = False
-            secs = int(now - self._rec_start)
-            self._ack(self._rec_req, True, "AI 已恢复正常工况（用时 %d 秒）" % secs)
-            self.plant.log("ai", "AI 自动恢复完成，用时 %d 秒" % secs)
-            self._log("→ AI 自动恢复完成，用时 %d 秒" % secs)
-            return
-
+        action = note = ""
         if estop:
             action, note = "reset", "先复位急停"
         elif inv:
-            action, note = "in_close", "先关闭进气阀"
+            action, note = "in_close", "关闭进气阀"
         elif heat:
-            action, note = "heat_off", "先停掉加热"
-        elif level < LEVEL_ALARM and not pump:
+            action, note = "heat_off", "停掉加热"
+        elif temp >= self.REC_TEMP_HIGH and not cool:
+            action, note = "cool_on", "温度偏高（%.0f℃），开制冷" % temp
+        elif (gas >= self.REC_GAS_HIGH or press >= self.REC_PRESS_HIGH) and not outv:
+            action, note = "out_open", "气体/压力偏高，开排气阀"
+        elif level < self.REC_LEVEL_LOW and not pump:
             action, note = "pump_on", "液位偏低，进料泵补液"
-        elif (gas >= GAS_LIMIT or press >= PRESS_LIMIT) and not outv:
-            action, note = "out_open", "气体/压力偏高，打开排气阀"
-        elif pump and level >= LEVEL_ALARM + 5.0:
+        elif level > self.REC_LEVEL_HIGH and not drain:
+            action, note = "drain_on", "液位偏高，出料泵排液"
+        elif pump and level >= self.REC_LEVEL_LOW_OK:
             action, note = "pump_off", "液位已回升，停进料泵"
-        elif outv and gas < GAS_LIMIT * 0.8 and press < PRESS_LIMIT * 0.85:
+        elif cool and temp <= self.REC_TEMP_OK:
+            action, note = "cool_off", "温度已降下来，停制冷"
+        elif drain and level <= self.REC_LEVEL_HIGH_OK:
+            action, note = "drain_off", "液位已回落，停出料泵"
+        elif outv and gas < self.REC_GAS_OK and press < self.REC_PRESS_OK:
             action, note = "out_close", "气体/压力已回落，关排气阀"
-        elif temp >= TEMP_LIMIT:
-            action, note = "", "等待降温"
-        else:
-            action, note = "", ""
+
+        if not action:
+            # 没有动作可做：要么都回到正常带（收尾），要么在等物理过程（冷却/排气中）
+            normal = (not estop and not heat and not pump and not inv and not outv
+                      and not cool and not drain
+                      and temp < self.REC_TEMP_HIGH and gas < self.REC_GAS_HIGH
+                      and press < self.REC_PRESS_HIGH
+                      and self.REC_LEVEL_LOW <= level <= self.REC_LEVEL_HIGH)
+            if normal:
+                self._recovering = False
+                if self._rec_did:
+                    secs = int(now - self._rec_start)
+                    msg = "AI 已恢复正常工况（用时 %d 秒）" % secs
+                    self.plant.log("ai", "AI 自动恢复完成，用时 %d 秒" % secs)
+                else:
+                    msg = "当前工况已正常，无需恢复"
+                    self.plant.log("ai", "AI 检查：工况正常，无需恢复")
+                self._ack(self._rec_req, True, msg)
+                self._log("→ " + msg)
+            return
 
         if note and note != self._rec_note:
             self._rec_note = note
             self._ack(self._rec_req, True, "AI 恢复中：" + note)
-        if not action or now - self._rec_last < self.RECOVER_STEP:
+        if now - self._rec_last < self.RECOVER_STEP:
             return
         self._rec_last = now
+        self._rec_did = True
         ok, text = self.plant.command(action)
-        self.plant.log("ai", "AI 恢复：%s（%s）" % (note, text))
+        self.plant.log("ai", "AI 恢复：%s → %s" % (note, text))
         self._log("→ AI 恢复：%s（%s）" % (note, text))
 
     # ── AI 层：趋势 / 风险 / 建议（与手机端同一套算法）───────
