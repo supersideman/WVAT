@@ -91,29 +91,29 @@ TICK = 1.0               # 仿真步长（秒）
 
 # ── 可调工艺参数（HMI 上拖动，默认值 = 原来写死的常量）──────
 DEFAULT_PARAMS = {
-    # 热工
+    # 热工（**以下都是"真实时间"量级**；默认 time_scale=20，看到的速率 = 这些 ×20）
     "ambient": 25.0,         # 环境温度 ℃
-    "heat_rate": 1.6,        # 满功率升温速率 ℃/s
-    "cool_k": 0.03,          # 散热系数（每秒向环境温度靠拢的比例）
+    "heat_rate": 0.08,       # 满功率升温速率 ℃/s（≈4.8℃/min）
+    "cool_k": 0.0015,        # 散热系数 /s（时间常数≈11 分钟）
     "heat_stop": 95.0,       # 温度硬保护：到时自动切加热 ℃
-    "cool_rate": 1.5,        # 制冷速率 ℃/s（制冷机开时）
+    "cool_rate": 0.075,      # 制冷速率 ℃/s（≈4.5℃/min）
     "cool_min": 20.0,        # 制冷下限 ℃（冷媒温度，降不到更低）
     # 进料泵（A21）：把液体泵进舱内 —— 不是"循环"，也不抽液
-    "pump_flow": 2.0,        # 送液速率 %/s
-    "pump_press": 0.045,     # 泵压 MPa/s
+    "pump_flow": 0.10,       # 送液速率 %/s（≈6%/min）
+    "pump_press": 0.00225,   # 泵压 MPa/s（≈0.135MPa/min）
     "pump_max_level": 98.0,  # 液位到此禁止启泵（防溢流）
     # 出料泵：溶液多了就往舱外排
-    "drain_flow": 2.2,       # 出料速率 %/s
+    "drain_flow": 0.11,      # 出料速率 %/s
     # 干烧保护 + 加热的副作用
     "heat_min_level": 8.0,   # 液位低于此值禁止加热
-    "evap_level": 0.25,      # 加热时蒸发掉液位 %/s
-    "vapor": 0.3,            # 加热时物料挥发 ppm/s
+    "evap_level": 0.0125,    # 加热时蒸发掉液位 %/s
+    "vapor": 0.015,          # 加热时物料挥发 ppm/s
     # 进气阀（A23）：通工艺气体 —— 只加气、带压，不碰液位
-    "in_gas": 2.2,           # 带入气体 ppm/s
-    "in_press": 0.02,        # 供气带压 MPa/s
+    "in_gas": 0.11,          # 带入气体 ppm/s
+    "in_press": 0.001,       # 供气带压 MPa/s
     # 排气阀（A27）：泄压 + 把气体带走
-    "out_press": 0.09,       # 泄压速率 MPa/s
-    "out_gas": 3.0,          # 排出气体 ppm/s
+    "out_press": 0.0045,     # 泄压速率 MPa/s
+    "out_gas": 0.15,         # 排出气体 ppm/s
     # 其他过程量
     "leak": 0.0,             # 环境渗漏 ppm/s（默认 0）
     "thermal_press": 0.0015, # 热胀系数 MPa/℃（升温会涨压）
@@ -123,36 +123,36 @@ DEFAULT_PARAMS = {
     "level_min": 20.0,
     "gas_max": 50.0,
     # 演示
-    "time_scale": 1.0,       # 演示倍速
+    "time_scale": 20.0,      # 演示倍速（1.0 = 真实时间；默认 ×20 相当于原来的演示节奏）
     "noise": 0.0,            # 传感器噪声（只影响上报值，不影响内部状态）
 }
 
 # 参数合法范围：服务端兜底，别信前端
 PARAM_RANGE = {
     "ambient": (0.0, 45.0),
-    "heat_rate": (0.1, 8.0),
-    "cool_k": (0.0, 0.5),
+    "heat_rate": (0.01, 0.5),
+    "cool_k": (0.0, 0.05),
     "heat_stop": (60.0, 115.0),
-    "cool_rate": (0.1, 6.0),
+    "cool_rate": (0.01, 0.5),
     "cool_min": (5.0, 40.0),
-    "pump_flow": (0.1, 6.0),
-    "pump_press": (0.0, 0.3),
+    "pump_flow": (0.01, 0.5),
+    "pump_press": (0.0, 0.02),
     "pump_max_level": (80.0, 100.0),
-    "drain_flow": (0.1, 6.0),
+    "drain_flow": (0.01, 0.5),
     "heat_min_level": (0.0, 30.0),
-    "evap_level": (0.0, 2.0),
-    "in_gas": (0.0, 15.0),
-    "in_press": (0.0, 0.2),
-    "out_press": (0.0, 0.4),
-    "out_gas": (0.0, 15.0),
-    "vapor": (0.0, 8.0),
-    "leak": (0.0, 5.0),
+    "evap_level": (0.0, 0.2),
+    "in_gas": (0.0, 1.5),
+    "in_press": (0.0, 0.02),
+    "out_press": (0.0, 0.04),
+    "out_gas": (0.0, 1.5),
+    "vapor": (0.0, 0.8),
+    "leak": (0.0, 0.5),
     "thermal_press": (0.0, 0.02),
     "temp_max": (30.0, 110.0),
     "press_max": (0.2, 5.0),
     "level_min": (0.0, 80.0),
     "gas_max": (1.0, 150.0),
-    "time_scale": (0.1, 8.0),
+    "time_scale": (0.1, 60.0),
     "noise": (0.0, 3.0),
 }
 
@@ -310,7 +310,7 @@ class Plant:
     def step(self, dt: float) -> None:
         with self.lock:
             p = self.params
-            dt = dt * max(0.1, min(p["time_scale"], 8.0))
+            dt = dt * max(0.1, min(p["time_scale"], 60.0))
 
             # 失联判定：到时间就进安全状态（只做一次）
             if not self.lost and time.time() - self.last_beat > LOST_TIMEOUT:
