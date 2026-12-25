@@ -258,6 +258,7 @@
       <button data-cmd="ack">报警确认</button>
       <button data-cmd="reset">复位</button>
       <button data-cmd="estop" class="danger">急停</button>
+      <button id="btn-reset-all">重置工况</button>
     </div>
     <div class="note">上面这排按钮是<b>模拟器侧</b>的：演示时你用终端的按键控制，这里留着是为了没接手表时也能调工况。</div>
 
@@ -354,6 +355,8 @@ async function sendCmd(action) {
 
 document.querySelectorAll('button[data-cmd]').forEach(b =>
   b.addEventListener('click', () => sendCmd(b.dataset.cmd)));
+$('btn-reset-all').addEventListener('click', () =>
+  fetch('/api/reset', { method: 'POST' }));
 
 // ── 趋势：最近 10 分钟，温度 / 气体（各自归一化到阈值）──
 const hist = { t: [], temp: [], gas: [], press: [] };
