@@ -2,7 +2,7 @@
  * @file    ui_main.c
  * @brief   主界面（图形化版）· LVGL 8.2
  *
- * 布局：时钟(数字) + 日期(数字) + 结果回执(图标) + 3 个意图格(图标) + 麦克风大按钮
+ * 布局：时钟(数字) + 日期(数字) + 结果回执 + 3 个意图格 + 急停大按钮（长按 2 秒）
  * 全屏没有中文，只用到内置 Montserrat 数字 → 零字库成本
  */
 #include "ui_main.h"
@@ -12,7 +12,6 @@
 #include "ui_monitor.h"
 #include "ui_settings.h"
 #include "ui_status.h"
-#include "ui_rec.h"
 #include "ui_history.h"
 
 #define COL(c) lv_color_hex(c)
@@ -41,6 +40,17 @@ static ui_link_t s_link_shown = UI_LINK_NONE;
 static ui_intent_cb_t s_intent_cb = NULL;   /* 链路层注册的意图回调（可为空）*/
 static ui_text_cb_t   s_text_cb   = NULL;   /* 录音页确认发送时用 */
 static ui_mic_cb_t    s_mic_cb    = NULL;   /* 录音开始/结束（电脑麦克风兜底）*/
+
+/* ── 主界面大按钮：长按 2 秒急停 ─────────────────────────
+ * 这个位置原来是麦克风按钮（语音已停用，2026-12-16）。
+ * 急停放主界面最显眼处，且必须长按 2 秒（设计文档 §5.1）：
+ * 单击就急停的话，手掌扫过屏幕整个车间就停了。按住期间松手 = 取消。 */
+#define ESTOP_HOLD_MS   2000U
+static lv_obj_t *s_estop_hint = NULL;   /* 按钮下方的提示字："长按 2 秒"/"按住 2 秒…" */
+static lv_timer_t *s_estop_timer = NULL;
+static uint32_t s_estop_t0 = 0;         /* 按下时刻 */
+static bool s_estop_armed = false;      /* 手指还按着 */
+static bool s_estop_fired = false;      /* 这一次按下已经触发过 */
 
 /* ───────────────── 工具 ───────────────── */
 
@@ -107,18 +117,42 @@ static void on_more_clicked(lv_event_t *e)
     ui_drawer_open();
 }
 
-/** 麦克风大按钮被点击 */
+/** 点回执条 → 操作历史（原"语音历史"，现在也记按钮动作）*/
 static void on_receipt_clicked(lv_event_t *e)
 {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    ui_history_open();     /* 回执条 → 语音历史 */
+    ui_history_open();
 }
 
-static void on_talk_clicked(lv_event_t *e)
+/** 长按计时：按住满 2 秒才真正发急停 */
+static void estop_timer_cb(lv_timer_t *t)
 {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    /* 语音是"有过程"的操作：进入专门的录音页（波形 + 转写 + 确认）*/
-    ui_rec_open();
+    (void)t;
+    if (!s_estop_armed) return;
+    if (lv_tick_elaps(s_estop_t0) < ESTOP_HOLD_MS) return;
+
+    s_estop_armed = false;
+    s_estop_fired = true;
+    if (s_estop_hint) lv_label_set_text(s_estop_hint, "已发出急停");
+
+    /* 走和意图格同一条通道：user_link 的 on_ui_intent → link_send_intent(STOP) = A99 */
+    if (s_intent_cb) s_intent_cb(UI_ICON_STOP);
+    else ui_main_set_result(UI_ICON_STOP, true);   /* 无链路：本地演示 */
+}
+
+/** 急停大按钮的按下/松开（松手 = 取消，不到 2 秒不发）*/
+static void on_estop_press(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        s_estop_armed = true;
+        s_estop_fired = false;
+        s_estop_t0 = lv_tick_get();
+        if (s_estop_hint) lv_label_set_text(s_estop_hint, "按住 2 秒…");
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        s_estop_armed = false;
+        if (!s_estop_fired && s_estop_hint) lv_label_set_text(s_estop_hint, "长按 2 秒");
+    }
 }
 
 /**
@@ -135,7 +169,7 @@ static void on_pagebar_released(lv_event_t *e)
  * 为什么挂在"主界面这一层的父对象"上而不是每个控件上：
  *   时钟、日期、链路指示这些标签**不可点击**，手指落在它们上面时，
  *   LVGL 的命中测试会继续往上找，最终落到这一层 → 我们收到了事件。
- *   而落在意图格/回执条/麦克风按钮上时，那些控件自己是可点的，
+ *   而落在意图格/回执条/急停按钮上时，那些控件自己是可点的，
  *   事件先被它们拿走，所以本层收不到 → **滑过按钮不会误翻页**。
  *
  * 也就是说：这一层天然就是"所有空白区域"的合并区（含整个时钟区），
@@ -288,15 +322,33 @@ void ui_main_build(lv_obj_t *parent)
     tile(s_scr, UI_TILE_X0 + UI_TILE_STEP, UI_ICON_HEAT, UI_C_WARN,   "加热");
     tile_more(s_scr, UI_TILE_X0 + UI_TILE_STEP * 2);
 
-    /* 麦克风大按钮（无文字） */
+    /* 急停大按钮：长按 2 秒触发（原来是麦克风按钮，语音已停用 2026-12-16）*/
     lv_obj_t *btn = box(s_scr, UI_BTN_X, UI_BTN_Y, UI_BTN_W, UI_BTN_H,
                         UI_BTN_RADIUS, UI_C_BTN, LV_OPA_COVER);
-    lv_obj_set_style_border_color(btn, COL(UI_C_ACCENT), 0);
+    lv_obj_set_style_border_color(btn, COL(UI_C_DANGER), 0);
     lv_obj_set_style_border_width(btn, UI_BTN_BORDER, 0);
-    ui_icon_draw(btn, UI_ICON_MIC, UI_BTN_W / 2, UI_BTN_H / 2, 34, UI_C_ACCENT);
-    /* 按下时：底色变亮 + 描边加粗，手指能明显感到"按到了" */
-    make_pressable(btn, on_talk_clicked, NULL);
+    ui_icon_draw(btn, UI_ICON_STOP, 38, UI_BTN_H / 2, 30, UI_C_DANGER);
+    {
+        lv_obj_t *t1 = lv_label_create(btn);
+        lv_obj_set_pos(t1, 64, 8);
+        lv_obj_set_style_text_font(t1, &lv_font_cn_14, 0);
+        lv_obj_set_style_text_color(t1, COL(UI_C_DANGER), 0);
+        lv_label_set_text(t1, "急停");
+
+        s_estop_hint = lv_label_create(btn);
+        lv_obj_set_pos(s_estop_hint, 64, 30);
+        lv_obj_set_style_text_font(s_estop_hint, &lv_font_cn_14, 0);
+        lv_obj_set_style_text_color(s_estop_hint, COL(UI_C_DIM), 0);
+        lv_label_set_text(s_estop_hint, "长按 2 秒");
+    }
+    /* 按下反馈 + 事件：按下开始计时、松开取消（长按由 50ms 定时器判定）*/
+    lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(btn, COL(UI_C_PRESSED), LV_STATE_PRESSED);
     lv_obj_set_style_border_width(btn, UI_BTN_BORDER + 1, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(btn, on_estop_press, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(btn, on_estop_press, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(btn, on_estop_press, LV_EVENT_PRESS_LOST, NULL);
+    if (!s_estop_timer) s_estop_timer = lv_timer_create(estop_timer_cb, 50, NULL);
 
     /* 底部页面条：三个圆点（中间=本页）+ 两侧箭头。
        点一下或横向滑动 → 左右翻页（左=更多指令，右=设置）。 */

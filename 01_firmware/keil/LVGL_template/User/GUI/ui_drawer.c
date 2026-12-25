@@ -110,11 +110,8 @@ static void fb_timer_cb(lv_timer_t *t)
 /* ───────────────── 事件 ───────────────── */
 
 /** 点了某个意图格：发出去、留在本页，顶部先显示"等待"，回执到了再变 ✓/✗ */
-static void on_intent_clicked(lv_event_t *e)
+static void fire_intent(ui_icon_t kind)
 {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-
-    ui_icon_t kind = (ui_icon_t)(intptr_t)lv_event_get_user_data(e);
     ui_intent_cb_t cb = ui_main_get_intent_cb();
 
     s_fb_kind    = kind;
@@ -129,6 +126,37 @@ static void on_intent_clicked(lv_event_t *e)
         ui_main_set_result(kind, true);   /* 无链路：本地假回执（会回调到这里）*/
     }
     /* 注意：**不切页**，留在抽屉里继续操作 */
+}
+
+static void on_intent_clicked(lv_event_t *e)
+{
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    fire_intent((ui_icon_t)(intptr_t)lv_event_get_user_data(e));
+}
+
+/* ── 抽屉里的急停格：同样长按 2 秒（和主界面大按钮一致）──
+ * 规则不能一个入口长按、一个入口单击 —— 手掌扫过就停机。 */
+static uint32_t s_stop_t0 = 0;
+static bool s_stop_armed = false;
+
+static void stop_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (!s_stop_armed) return;
+    if (lv_tick_elaps(s_stop_t0) < 2000U) return;
+    s_stop_armed = false;
+    fire_intent(UI_ICON_STOP);
+}
+
+static void on_stop_press(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        s_stop_armed = true;
+        s_stop_t0 = lv_tick_get();
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        s_stop_armed = false;       /* 松手取消 */
+    }
 }
 
 /** 点了返回：回主界面
@@ -252,6 +280,8 @@ lv_obj_t *ui_drawer_create(void)
 
     /* 超时守卫（常驻，200ms 一次）*/
     lv_timer_create(fb_timer_cb, 200, NULL);
+    /* 急停长按计时（50ms 一次）*/
+    lv_timer_create(stop_timer_cb, 50, NULL);
 
     /* ── 3×2 指令格 ── */
     for (int i = 0; i < 6; i++) {
@@ -265,7 +295,16 @@ lv_obj_t *ui_drawer_create(void)
         ui_icon_draw(card, k_items[i].icon, UI_DRW_W / 2, UI_DRW_ICON_CY,
                      UI_DRW_ICON_SZ, k_items[i].color);
         drw_label(card, k_items[i].label);
-        dpressable(card, on_intent_clicked, (void *)(intptr_t)k_items[i].icon);
+        if (k_items[i].icon == UI_ICON_STOP) {
+            /* 急停格：长按 2 秒才发（普通 CLICKED 会一点就炸）*/
+            lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_style_bg_color(card, COL(UI_C_PRESSED), LV_STATE_PRESSED);
+            lv_obj_add_event_cb(card, on_stop_press, LV_EVENT_PRESSED, NULL);
+            lv_obj_add_event_cb(card, on_stop_press, LV_EVENT_RELEASED, NULL);
+            lv_obj_add_event_cb(card, on_stop_press, LV_EVENT_PRESS_LOST, NULL);
+        } else {
+            dpressable(card, on_intent_clicked, (void *)(intptr_t)k_items[i].icon);
+        }
     }
 
     /* ── 底部页面条：三个圆点（本页在最左）+ 右侧 ">" ──

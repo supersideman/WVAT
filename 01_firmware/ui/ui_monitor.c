@@ -45,9 +45,14 @@ LV_FONT_DECLARE(lv_font_cn_14);
 #define M_ROW2_Y      92     /* 液位/气体 */
 #define M_ALARM_Y     112    /* 报警条 */
 #define M_ALARM_H     30
-#define M_ACT_Y       150    /* 执行器状态 */
-#define M_WX_Y        172    /* 天气 */
-#define M_AI_Y        192    /* AI 预警 */
+#define M_ACT_Y       148    /* 执行器状态胶囊行 */
+#define M_ACT_H       20
+#define M_AI_Y        174    /* AI 预警 */
+#define M_TREND_TITLE_Y 194  /* 趋势图标题 */
+#define M_TREND_Y     210    /* 温度趋势小图 */
+#define M_TREND_H     42
+
+#define M_TREND_N     60     /* 温度趋势点数（=最近 60 秒，1 点/秒）*/
 
 #define M_STALE_MS    5000UL /* 超过这么久没新工况就算失去监控 */
 
@@ -59,12 +64,22 @@ static lv_obj_t *s_lbl_temp  = NULL;
 static lv_obj_t *s_lbl_press = NULL;
 static lv_obj_t *s_lbl_level = NULL;
 static lv_obj_t *s_lbl_gas   = NULL;
-static lv_obj_t *s_lbl_act   = NULL;
 static lv_obj_t *s_lbl_wx    = NULL;
 static lv_obj_t *s_lbl_ai    = NULL;
 static lv_obj_t *s_alarm_bar = NULL;
 static lv_obj_t *s_lbl_alarm = NULL;
 static lv_timer_t *s_timer   = NULL;
+
+/* 执行器状态胶囊（点亮 = 运行中）*/
+static lv_obj_t *s_act_box[4] = { NULL, NULL, NULL, NULL };
+static lv_obj_t *s_act_lbl[4] = { NULL, NULL, NULL, NULL };
+
+/* 温度趋势：每分钟只推 1 个点（1000ms 一个），用 60 个点铺满小图 */
+static lv_obj_t *s_trend = NULL;
+static lv_point_t s_trend_pts[M_TREND_N];
+static int s_trend_val[M_TREND_N];
+static bool s_trend_has = false;
+static uint32_t s_trend_last = 0;
 
 /* 缓存的天气文字（由网关推来）*/
 static int s_wx_kind = -1;
@@ -149,10 +164,38 @@ static void refresh_cb(lv_timer_t *t)
     snprintf(buf, sizeof(buf), "气体 %dppm", io.gas);
     lv_label_set_text(s_lbl_gas, buf);
 
-    /* ── 执行器状态 ── */
-    snprintf(buf, sizeof(buf), "泵 %s · 加热 %s · 进气 %s",
-             io.pump ? "开" : "停", io.heat ? "开" : "停", io.in_valve ? "开" : "关");
-    lv_label_set_text(s_lbl_act, buf);
+    /* ── 执行器状态：4 个胶囊（亮 = 运行中）── */
+    {
+        const bool on[4] = { io.pump != 0, io.heat != 0,
+                             io.in_valve != 0, io.out_valve != 0 };
+        for (int i = 0; i < 4; i++) {
+            if (!s_act_box[i]) continue;
+            lv_obj_set_style_bg_color(s_act_box[i],
+                                      COL(on[i] ? UI_C_ACCENT : UI_C_CARD), 0);
+            lv_obj_set_style_text_color(s_act_lbl[i],
+                                        COL(on[i] ? UI_C_BG : UI_C_DIM), 0);
+        }
+    }
+
+    /* ── 温度趋势：1 秒一个点，滚 60 个点（下半屏原来是空的）── */
+    if (s_trend && (now - s_trend_last >= 1000UL)) {
+        s_trend_last = now;
+        if (!s_trend_has) {
+            for (int i = 0; i < M_TREND_N; i++) s_trend_val[i] = io.temp;
+            s_trend_has = true;
+        } else {
+            for (int i = 0; i < M_TREND_N - 1; i++) s_trend_val[i] = s_trend_val[i + 1];
+            s_trend_val[M_TREND_N - 1] = io.temp;
+        }
+        for (int i = 0; i < M_TREND_N; i++) {
+            int v = s_trend_val[i];
+            if (v < 20) v = 20;
+            if (v > 100) v = 100;
+            s_trend_pts[i].x = (int16_t)(i * (UI_W - 24) / (M_TREND_N - 1));
+            s_trend_pts[i].y = (int16_t)(M_TREND_H - 2 - (v - 20) * (M_TREND_H - 4) / 80);
+        }
+        lv_line_set_points(s_trend, s_trend_pts, M_TREND_N);
+    }
 
     /* ── 报警条：失联优先，其次真实报警，最后"运行正常" ── */
     if (stale) {
@@ -263,8 +306,8 @@ static void build(void)
     lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, 0);
     lv_obj_clear_flag(s_scr, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* 顶部：时间 · 日期 */
-    s_lbl_time = mlabel(s_scr, 12, M_TOP_Y, UI_W - 24, &lv_font_cn_14,
+    /* 顶部：时间 · 日期（右侧留给天气，原来天气单独占一行）*/
+    s_lbl_time = mlabel(s_scr, 12, M_TOP_Y, UI_W - 24 - 84, &lv_font_cn_14,
                         UI_C_DIM, LV_TEXT_ALIGN_LEFT, "--:-- · --/--");
 
     /* 左右两半：温度 / 压力（44 号大字）*/
@@ -290,13 +333,40 @@ static void build(void)
     s_lbl_alarm = mlabel(s_alarm_bar, 0, (M_ALARM_H - 18) / 2, UI_W - 24,
                          &lv_font_cn_14, UI_C_ACCENT, LV_TEXT_ALIGN_CENTER, "等待数据");
 
-    /* 执行器状态 */
-    s_lbl_act = mlabel(s_scr, 0, M_ACT_Y, UI_W, &lv_font_cn_14,
-                       UI_C_DIM, LV_TEXT_ALIGN_CENTER, "—");
+    /* 执行器状态：4 个胶囊（亮 = 运行中）*/
+    {
+        static const char *const act_name[4] = { "泵", "加热", "进气", "排气" };
+        for (int i = 0; i < 4; i++) {
+            s_act_box[i] = mbox(s_scr, 12 + i * 54, M_ACT_Y, 50, M_ACT_H, 6,
+                                UI_C_CARD, LV_OPA_COVER);
+            s_act_lbl[i] = mlabel(s_act_box[i], 0, (M_ACT_H - 18) / 2, 50,
+                                  &lv_font_cn_14, UI_C_DIM,
+                                  LV_TEXT_ALIGN_CENTER, act_name[i]);
+        }
+    }
 
-    /* 天气 */
-    s_lbl_wx = mlabel(s_scr, 0, M_WX_Y, UI_W, &lv_font_cn_14,
-                      UI_C_DIM, LV_TEXT_ALIGN_CENTER, "");
+    /* 天气：挪到顶栏右侧 */
+    s_lbl_wx = mlabel(s_scr, UI_W - 96, M_TOP_Y, 84, &lv_font_cn_14,
+                      UI_C_DIM, LV_TEXT_ALIGN_RIGHT, "");
+
+    /* 温度趋势（原来下半屏空着）*/
+    mlabel(s_scr, 14, M_TREND_TITLE_Y, UI_W - 28, &lv_font_cn_14,
+           UI_C_DIM, LV_TEXT_ALIGN_LEFT, "温度趋势 · 最近 60 秒");
+
+    s_trend = lv_line_create(s_scr);
+    lv_obj_remove_style_all(s_trend);
+    lv_obj_set_pos(s_trend, 12, M_TREND_Y);
+    lv_obj_set_size(s_trend, UI_W - 24, M_TREND_H);
+    lv_obj_set_style_line_color(s_trend, COL(UI_C_WARN), 0);
+    lv_obj_set_style_line_width(s_trend, 2, 0);
+    lv_obj_set_style_line_rounded(s_trend, true, 0);
+    lv_obj_clear_flag(s_trend, LV_OBJ_FLAG_CLICKABLE);
+    for (int i = 0; i < M_TREND_N; i++) {
+        s_trend_pts[i].x = (int16_t)(i * (UI_W - 24) / (M_TREND_N - 1));
+        s_trend_pts[i].y = (int16_t)(M_TREND_H - 2);
+        s_trend_val[i] = 28;
+    }
+    lv_line_set_points(s_trend, s_trend_pts, M_TREND_N);
 
     /* AI 预警（手机端趋势预测；超过 15 秒没更新就当作过期）*/
     s_lbl_ai = mlabel(s_scr, 0, M_AI_Y, UI_W, &lv_font_cn_14,
