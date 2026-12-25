@@ -1,6 +1,6 @@
 @echo off
 rem ============================================================
-rem  WVAT Simulator - desktop window (no browser)
+rem  WVAT Simulator - desktop window (no browser, no console)
 rem
 rem  [1] PC direct   : watch -> Bluetooth -> PC  (mode B, recommended)
 rem  [2] Phone relay : watch -> phone gateway (mode A, reverse polling)
@@ -9,10 +9,15 @@ rem
 rem  In mode 1 the serial port is auto-detected (OV+PING -> OV+PONG).
 rem  If the phone still holds the HC-05 link, disconnect it in the
 rem  phone app first (HC-05 can only talk to one host at a time).
+rem
+rem  The window is started with pythonw.exe (no black console).
+rem  If it does not appear, run this from a terminal to see errors:
+rem    python industrial_sim.py --gui --watch auto
 rem ============================================================
-title WVAT Simulator (desktop)
+title WVAT Simulator - launcher
 setlocal
-set PY=%USERPROFILE%\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe
+set PYDIR=%USERPROFILE%\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python
+set PYW=%PYDIR%\pythonw.exe
 cd /d "%~dp0"
 
 echo.
@@ -29,16 +34,16 @@ if "%MODE%"=="2" goto phone
 if "%MODE%"=="3" goto local
 
 :pc
-"%PY%" -u industrial_sim.py --gui --watch auto --quiet --no-hmi
+start "" "%PYW%" -u industrial_sim.py --gui --watch auto --quiet --no-hmi
 goto done
 
 :phone
-"%PY%" -u industrial_sim.py --gui --remote http://192.168.43.1:8711 --quiet --no-hmi
+start "" "%PYW%" -u industrial_sim.py --gui --remote http://192.168.43.1:8711 --quiet --no-hmi
 goto done
 
 :local
-"%PY%" -u industrial_sim.py --gui --quiet --no-hmi
+start "" "%PYW%" -u industrial_sim.py --gui --quiet --no-hmi
 goto done
 
 :done
-if errorlevel 1 pause
+exit /b 0

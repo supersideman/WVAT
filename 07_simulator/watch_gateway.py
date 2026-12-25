@@ -27,6 +27,12 @@ from datetime import datetime
 HERE = os.path.dirname(os.path.abspath(__file__))
 VENDOR = os.path.join(HERE, "..", "vendor", "_pylibs")
 
+# pyserial 随仓库带在 vendor/_pylibs（零第三方安装的前提）。
+# 必须在这里就挂上 sys.path：_try_auto() 会先占口，之前只在 _ensure_serial()
+# 里插路径、auto 分支又排在插路径之前 → auto 模式永远报"pyserial 不可用"。
+if VENDOR not in sys.path and os.path.isdir(VENDOR):
+    sys.path.insert(0, VENDOR)
+
 # ── 与手机端 GatewayCore 保持同一套数（改一边就要改另一边）──
 TEMP_LIMIT = 85.0
 GAS_LIMIT = 50.0

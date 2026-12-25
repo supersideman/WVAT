@@ -174,6 +174,8 @@ python industrial_sim.py --gui                    # 本地（不接手表）
 - 「参数设置…」独立窗口，按 热工 / 进料进气 / 过程联锁 / 阈值演示 分四页
 - 「AI 辅助」按钮：模式 B 下切换网关的 AI 开关（模式 A 由手机 App 的按钮控制）
 - 关窗口即退出仿真器
+- 启动器用 `pythonw.exe` 起窗口：**没有黑框**（选完模式那个小菜单窗就退出）。
+  窗口没出来时，从终端跑 `python industrial_sim.py --gui --watch auto` 看报错
 
 依赖：只用 Python 标准库 `tkinter`（自带 Tk 8.6），零第三方。
 
