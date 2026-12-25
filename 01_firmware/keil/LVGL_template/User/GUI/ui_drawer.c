@@ -19,6 +19,8 @@
 
 #define COL(c) lv_color_hex(c)
 
+LV_FONT_DECLARE(lv_font_cn_14);   /* 格子下方的中文标注 */
+
 #define FB_ICON_SZ UI_DRW_FB_ICON_SZ
 
 static lv_obj_t *s_drawer   = NULL;
@@ -176,29 +178,48 @@ static void on_bg_released(lv_event_t *e)
 typedef struct {
     ui_icon_t icon;
     uint32_t  color;
+    const char *label;      /* 格子下方的中文标注（图标看不懂就靠它）*/
 } drw_item_t;
 
-/* 6 个拓展指令（主界面已占用 A21 循环泵、A22 加热）
+/* 6 个拓展指令（主界面已占用 A21 进料泵、A22 加热）
  *
  * 排布按"安全 → 阀 → 查询"分组：
- *   第 1 行：急停 / 报警确认 / 复位
+ *   第 1 行：急停 / 报警确认 / AI恢复
  *   第 2 行：进气阀 / 查询工况 / 排气阀
  *
- * 两处改动（2026-12-12，都是真机上暴露出来的）：
+ * 历史改动（2026-12-12，都是真机上暴露出来的）：
  *   1) 复位原来用 UI_ICON_BACK（←），和抽屉左上角的返回键**同形** →
  *      现场按了返回，A26 一次都没发出去。换成 UI_ICON_RESET（电源符）。
  *   2) 补上排气阀 A27。设备侧一直有 out_open/out_close，但界面上没入口，
  *      气体一旦超标就再也降不下来（实测 78ppm 卡死）。
  *      挤掉的是原来第 6 格的"语音"——主界面那个大麦克风按钮已经够用，
- *      抽屉里这一格是重复入口。 */
+ *      抽屉里这一格是重复入口。
+ *
+ * 2026-12-25 两处改动：
+ *   3) 每格加中文标注 —— 光有图标用户看不懂（用户原话）。
+ *   4) 第 3 格从"复位"改成"AI恢复"（A28）：按下后由手机/电脑的 AI 读当前工况，
+ *      自动执行该补的补、该排的排，直到回到正常工况。
+ *      设备侧那个"直接复位"挪到仿真器面板上，人工用。 */
 static const drw_item_t k_items[6] = {
-    { UI_ICON_STOP,    UI_C_DANGER },   /* A99 急停     */
-    { UI_ICON_OK,      UI_C_TEXT   },   /* A25 报警确认 */
-    { UI_ICON_RESET,   UI_C_TEXT   },   /* A26 复位     */
-    { UI_ICON_VALVE,   UI_C_TEXT   },   /* A23 进气阀   */
-    { UI_ICON_LIST,    UI_C_TEXT   },   /* A24 查询工况 */
-    { UI_ICON_EXHAUST, UI_C_ACCENT },   /* A27 排气阀   */
+    { UI_ICON_STOP,    UI_C_DANGER, "急停"     },   /* A99 */
+    { UI_ICON_OK,      UI_C_TEXT,   "报警确认" },   /* A25 */
+    { UI_ICON_RESET,   UI_C_ACCENT, "AI恢复"   },   /* A28 */
+    { UI_ICON_VALVE,   UI_C_TEXT,   "进气阀"   },   /* A23 */
+    { UI_ICON_LIST,    UI_C_TEXT,   "查询"     },   /* A24 */
+    { UI_ICON_EXHAUST, UI_C_ACCENT, "排气阀"   },   /* A27 */
 };
+
+/** 格子下方的中文标注（2026-12-25 加：只有图标用户看不懂）*/
+static void drw_label(lv_obj_t *card, const char *txt)
+{
+    lv_obj_t *l = lv_label_create(card);
+    lv_obj_set_pos(l, 0, UI_DRW_LABEL_Y);
+    lv_obj_set_width(l, UI_DRW_W);
+    lv_obj_set_style_text_font(l, &lv_font_cn_14, 0);
+    lv_obj_set_style_text_color(l, COL(UI_C_TEXT), 0);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(l, txt);
+}
 
 lv_obj_t *ui_drawer_create(void)
 {
@@ -243,6 +264,7 @@ lv_obj_t *ui_drawer_create(void)
                               UI_DRW_RADIUS, UI_C_CARD, LV_OPA_COVER);
         ui_icon_draw(card, k_items[i].icon, UI_DRW_W / 2, UI_DRW_ICON_CY,
                      UI_DRW_ICON_SZ, k_items[i].color);
+        drw_label(card, k_items[i].label);
         dpressable(card, on_intent_clicked, (void *)(intptr_t)k_items[i].icon);
     }
 

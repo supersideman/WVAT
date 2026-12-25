@@ -244,10 +244,12 @@ const char *link_code_of(ui_icon_t kind)
     case UI_ICON_VALVE:  return "A23";   /* 进气阀 开/关 */
     case UI_ICON_STOP:   return "A99";   /* 急停 */
 
-    /* 2026-12-12 补：复位与排气阀
-     * 复位原来复用 UI_ICON_BACK，界面上和"返回"同形，真机上按错过；
-     * 排气阀是新入口，设备侧 out_open/out_close 早就有了。 */
-    case UI_ICON_RESET:   return "A26";   /* 复位 */
+    /* 2026-12-12 补：复位与排气阀（复位原来复用 UI_ICON_BACK，和"返回"同形，按错过）。 */
+    /* 2026-12-25：第 3 格从"复位"改成"AI 自动恢复"（A28）。
+     *   按下后由手机（模式 A）或电脑网关（模式 B）读当前工况，自动执行该补的补、
+     *   该排的排，直到回到正常工况——不是无脑重置。
+     *   设备侧那个"直接复位"（A26）仍保留给仿真器面板上的人工恢复用。 */
+    case UI_ICON_RESET:   return "A28";   /* AI 自动恢复 */
     case UI_ICON_EXHAUST: return "A27";   /* 排气阀 开/关 */
 
     default:             return "A24";

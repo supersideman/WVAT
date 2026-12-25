@@ -85,6 +85,13 @@ class WatchGateway(threading.Thread):
         self._last_print = 0.0
         self._last_err = ""
 
+        # AI 自动恢复（A28）状态
+        self._recovering = False
+        self._rec_start = 0.0
+        self._rec_req = 0
+        self._rec_last = 0.0
+        self._rec_note = ""
+
     # ── 日志 ──────────────────────────────────────────────
     def _log(self, msg: str) -> None:
         if not self.quiet:
@@ -267,6 +274,11 @@ class WatchGateway(threading.Thread):
         self.seen.append(req_id)
         self._log("← #%d %s %s" % (req_id, code, arg))
 
+        # ③ AI 自动恢复（A28）：不是一条设备动作，是一段"看工况决定做什么"的流程
+        if code == "A28":
+            self._start_recovery(req_id)
+            return
+
         action = self._industrial_action(code)
         if action is not None:
             deny = self._pre_check(code)
@@ -417,12 +429,90 @@ class WatchGateway(threading.Thread):
                 self._ack(p["req_id"], False, "确认超时（20s 未确认）")
                 self._log("→ ERR 确认超时（%s）" % code)
 
+        self._recovery_tick(s, now)          # AI 自动恢复（A28）
+
         if not self.quiet and now - self._last_print >= 1.0:
             self._last_print = now
             print("[sim] %.1f℃ %.2fMPa 液位%.0f%% 气体%.0fppm | 泵%d 加热%d 进气%d 排气%d | %s"
                   % (s["temp"], s["press"], s["level"], s["gas"],
                      s["pump"], s["heat"], s["in_valve"], s["out_valve"],
                      s["alarm_text"] or "正常"), flush=True)
+
+    # ── AI 自动恢复（A28）：与手机端 GatewayCore.recoveryTick 同一套规则 ──
+    RECOVER_TIMEOUT = 120.0
+    RECOVER_STEP = 1.0
+
+    def _start_recovery(self, req_id: int) -> None:
+        if not self.ai_enabled:
+            self._ack(req_id, False, "AI 辅助已关闭，无法自动恢复（请人工复位）")
+            self._log("→ ERR AI 辅助关闭，拒绝 A28")
+            return
+        if self._recovering:
+            self._ack(req_id, True, "AI 正在恢复中…")
+            return
+        self._recovering = True
+        self._rec_start = time.time()
+        self._rec_req = req_id
+        self._rec_last = 0.0
+        self._rec_note = ""
+        self._ack(req_id, True, "AI 开始自检恢复…")
+        self.plant.log("ai", "AI 自动恢复：开始检查工况")
+        self._log("→ AI 自动恢复：开始检查工况")
+
+    def _recovery_tick(self, s: dict, now: float) -> None:
+        if not self._recovering:
+            return
+        if now - self._rec_start > self.RECOVER_TIMEOUT:
+            self._recovering = False
+            self._ack(self._rec_req, False, "AI 恢复超时，请人工处理")
+            self._log("→ ERR AI 恢复超时")
+            return
+
+        estop = bool(s["estop"])
+        heat = bool(s["heat"])
+        pump = bool(s["pump"])
+        outv = bool(s["out_valve"])
+        inv = bool(s["in_valve"])
+        temp, press, level, gas = s["temp"], s["press"], s["level"], s["gas"]
+
+        if (not estop and not heat and not pump and not inv and not outv
+                and level >= LEVEL_ALARM and temp < TEMP_LIMIT
+                and gas < GAS_LIMIT and press < PRESS_LIMIT):
+            self._recovering = False
+            secs = int(now - self._rec_start)
+            self._ack(self._rec_req, True, "AI 已恢复正常工况（用时 %d 秒）" % secs)
+            self.plant.log("ai", "AI 自动恢复完成，用时 %d 秒" % secs)
+            self._log("→ AI 自动恢复完成，用时 %d 秒" % secs)
+            return
+
+        if estop:
+            action, note = "reset", "先复位急停"
+        elif inv:
+            action, note = "in_close", "先关闭进气阀"
+        elif heat:
+            action, note = "heat_off", "先停掉加热"
+        elif level < LEVEL_ALARM and not pump:
+            action, note = "pump_on", "液位偏低，进料泵补液"
+        elif (gas >= GAS_LIMIT or press >= PRESS_LIMIT) and not outv:
+            action, note = "out_open", "气体/压力偏高，打开排气阀"
+        elif pump and level >= LEVEL_ALARM + 5.0:
+            action, note = "pump_off", "液位已回升，停进料泵"
+        elif outv and gas < GAS_LIMIT * 0.8 and press < PRESS_LIMIT * 0.85:
+            action, note = "out_close", "气体/压力已回落，关排气阀"
+        elif temp >= TEMP_LIMIT:
+            action, note = "", "等待降温"
+        else:
+            action, note = "", ""
+
+        if note and note != self._rec_note:
+            self._rec_note = note
+            self._ack(self._rec_req, True, "AI 恢复中：" + note)
+        if not action or now - self._rec_last < self.RECOVER_STEP:
+            return
+        self._rec_last = now
+        ok, text = self.plant.command(action)
+        self.plant.log("ai", "AI 恢复：%s（%s）" % (note, text))
+        self._log("→ AI 恢复：%s（%s）" % (note, text))
 
     # ── AI 层：趋势 / 风险 / 建议（与手机端同一套算法）───────
     def _slope(self, idx: int) -> float:

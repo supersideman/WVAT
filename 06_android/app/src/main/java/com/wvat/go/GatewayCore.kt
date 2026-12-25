@@ -51,6 +51,8 @@ class GatewayCore(
         private const val AI_MIN_INTERVAL_MS = 3_000L
         private const val AI_OFF_NOTIFY_MS = 5_000L  // AI 关闭时多久提醒一次手表
         private const val IO_INTERVAL_MS = 1_000L    // 工况帧限速：1 秒一帧
+        private const val RECOVER_TIMEOUT_MS = 120_000L  // AI 自动恢复最长多久
+        private const val RECOVER_STEP_MS = 1_000L       // 恢复动作最小间隔
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -104,6 +106,94 @@ class GatewayCore(
         log(if (on) "AI 辅助已开启" else "AI 辅助已关闭（预测与提案停发）")
     }
 
+    // ── AI 自动恢复（A28）──────────────────────────────────
+    // 急停/异常之后按手表上的【AI恢复】：读当前工况，按"该复位就复位、液位低就补、
+    // 气/压高就排、加热就停"一步步处置，直到回到无报警的正常态。
+    // 不是无脑重置：每一步仍受设备的硬联锁约束；恢复不了就超时报错，交回给人。
+    @Volatile private var recovering = false
+    private var recoverStart = 0L
+    private var recoverReqId = 0
+    private var recoverLast = 0L
+    private var recoverNote = ""
+
+    private fun startRecovery(reqId: Int) {
+        if (!aiEnabled) {
+            send(OvProtocol.ack(reqId, false, "AI 辅助已关闭，无法自动恢复（请人工复位）"))
+            log("→ ERR AI 辅助关闭，拒绝 A28")
+            return
+        }
+        if (recovering) {
+            send(OvProtocol.ack(reqId, true, "AI 正在恢复中…"))
+            return
+        }
+        recovering = true
+        recoverStart = System.currentTimeMillis()
+        recoverReqId = reqId
+        recoverLast = 0L
+        recoverNote = ""
+        send(OvProtocol.ack(reqId, true, "AI 开始自检恢复…"))
+        log("→ AI 自动恢复：开始检查工况")
+    }
+
+    private fun recoveryTick() {
+        if (!recovering) return
+        val s = lastStatus ?: return
+        val now = System.currentTimeMillis()
+
+        if (now - recoverStart > RECOVER_TIMEOUT_MS) {
+            recovering = false
+            send(OvProtocol.ack(recoverReqId, false, "AI 恢复超时，请人工处理"))
+            log("→ ERR AI 恢复超时（%d 秒）".format(RECOVER_TIMEOUT_MS / 1000))
+            return
+        }
+
+        val estop = s.optBoolean("estop")
+        val heat = s.optBoolean("heat")
+        val pump = s.optBoolean("pump")
+        val inv = s.optBoolean("in_valve")
+        val outv = s.optBoolean("out_valve")
+        val temp = s.optDouble("temp", 0.0)
+        val press = s.optDouble("press", 0.0)
+        val level = s.optDouble("level", 0.0)
+        val gas = s.optDouble("gas", 0.0)
+
+        // 全部恢复到正常态 → 收尾
+        if (!estop && !heat && !pump && !inv && !outv &&
+            level >= LEVEL_ALARM && temp < TEMP_LIMIT && gas < GAS_LIMIT && press < PRESS_LIMIT) {
+            recovering = false
+            val secs = (now - recoverStart) / 1000
+            send(OvProtocol.ack(recoverReqId, true, "AI 已恢复正常工况（用时 %d 秒）".format(secs)))
+            log("→ AI 自动恢复完成，用时 %d 秒".format(secs))
+            return
+        }
+
+        val step: Pair<String, String> = when {
+            estop -> "reset" to "先复位急停"
+            inv -> "in_close" to "先关闭进气阀"
+            heat -> "heat_off" to "先停掉加热"
+            level < LEVEL_ALARM && !pump -> "pump_on" to "液位偏低，进料泵补液"
+            (gas >= GAS_LIMIT || press >= PRESS_LIMIT) && !outv ->
+                "out_open" to "气体/压力偏高，打开排气阀"
+            pump && level >= LEVEL_ALARM + 5.0 -> "pump_off" to "液位已回升，停进料泵"
+            outv && gas < GAS_LIMIT * 0.8 && press < PRESS_LIMIT * 0.85 ->
+                "out_close" to "气体/压力已回落，关排气阀"
+            temp >= TEMP_LIMIT -> "" to "等待降温"
+            else -> "" to ""
+        }
+
+        val action = step.first
+        val note = step.second
+        if (note.isNotEmpty() && note != recoverNote) {
+            recoverNote = note
+            send(OvProtocol.ack(recoverReqId, true, "AI 恢复中：$note"))
+        }
+        if (action.isEmpty()) return
+        if (now - recoverLast < RECOVER_STEP_MS) return
+        recoverLast = now
+        enqueue(recoverReqId, "A28", action)
+        log("→ AI 恢复：$note（$action）")
+    }
+
     val isRunning: Boolean get() = running
 
     fun start() {
@@ -118,6 +208,7 @@ class GatewayCore(
         lastReqId = 0
         seenReqIds.clear()
         synchronized(lock) { pending.clear(); proposals.clear(); nextCmdId = 1 }
+        recovering = false
         handler.post(tick)
         log("网关已启动：授时 30s · 手表心跳 20s · 等设备同步")
     }
@@ -126,6 +217,7 @@ class GatewayCore(
         running = false
         handler.removeCallbacks(tick)
         synchronized(lock) { pending.clear(); proposals.clear() }
+        recovering = false
         log("网关已停止")
     }
 
@@ -180,6 +272,8 @@ class GatewayCore(
                 send(OvProtocol.ack(p.watchReqId, false, "确认超时（20s 未确认）"))
                 log("→ ERR #${p.watchReqId} 确认超时（${p.code}）")
             }
+
+            recoveryTick()          // AI 自动恢复（A28）：一步步把工况拉回正常
 
             handler.postDelayed(this, TICK_MS)
         }
@@ -524,6 +618,12 @@ class GatewayCore(
         lastReqId = id
 
         log("← #$id $code${if (arg.isNotEmpty()) " $arg" else ""}")
+
+        // ③ AI 自动恢复（A28）：这不是一条设备动作，是一段"看工况决定做什么"的流程
+        if (code == "A28") {
+            startRecovery(id)
+            return
+        }
 
         // ② 工业动作：守门员 → 参谋 → 直行
         val action = industrialAction(code)

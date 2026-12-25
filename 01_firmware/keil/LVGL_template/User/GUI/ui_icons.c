@@ -455,7 +455,7 @@ const char *ui_icon_label(ui_icon_t kind)
     case UI_ICON_EXHAUST: return "排气阀";
     case UI_ICON_STOP:    return "急停";
     case UI_ICON_OK:      return "报警确认";
-    case UI_ICON_RESET:   return "复位";
+    case UI_ICON_RESET:   return "AI恢复";
     case UI_ICON_LIST:    return "查询";
     case UI_ICON_MIC:     return "语音";
     default:              return "操作";

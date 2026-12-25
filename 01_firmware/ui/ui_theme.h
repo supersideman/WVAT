@@ -85,8 +85,9 @@
 #define UI_DRW_W         66
 #define UI_DRW_H         60
 #define UI_DRW_RADIUS    14
-#define UI_DRW_ICON_CY   30   /* 图标中心（相对格子上边）*/
-#define UI_DRW_ICON_SZ   28
+#define UI_DRW_ICON_CY   22   /* 图标中心（相对格子上边）——上移给中文标注让位 */
+#define UI_DRW_ICON_SZ   26
+#define UI_DRW_LABEL_Y   (UI_DRW_H - 22)   /* 中文标注的 y（相对格子上边）*/
 #define UI_BACK_X        10   /* 返回键（顶部条左侧）*/
 #define UI_BACK_Y        8
 #define UI_BACK_SIZE     28
