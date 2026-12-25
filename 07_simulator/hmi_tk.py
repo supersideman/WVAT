@@ -353,7 +353,7 @@ class SimGui:
             side=tk.RIGHT, padx=2, pady=2)
 
     def _build_events(self, parent) -> None:
-        self.events = tk.Text(parent, height=6, bg=CARD, fg=DIM, font=("Consolas", 9),
+        self.events = tk.Text(parent, height=8, bg=CARD, fg=DIM, font=("Consolas", 9),
                               relief=tk.FLAT, wrap=tk.WORD, state=tk.DISABLED)
         self.events.pack(fill=tk.BOTH, expand=True, pady=(6, 0))
 
@@ -564,7 +564,7 @@ class SimGui:
         self._draw_trend()
 
         # 事件
-        ev = self.plant.recent_events(8)
+        ev = self.plant.recent_events(14)
         text = "\n".join("[%s] %s" % (e["ts"], e["text"]) for e in reversed(ev))
         if self.events.get("1.0", tk.END).strip() != text.strip():
             self.events.config(state=tk.NORMAL)
@@ -602,6 +602,7 @@ class SimGui:
         h = 120
         c.create_line(0, h - 1, w, h - 1, fill="#20303f")
         n = 300
+        top = 16                       # 顶部留给图例
         for arr, color, mx in ((self._hist_temp, "#ff9d3c", 110.0),
                                (self._hist_gas, "#b6e34b", 100.0),
                                (self._hist_press, "#4a9eff", 4.0)):
@@ -610,9 +611,20 @@ class SimGui:
             pts = []
             for i, v in enumerate(arr):
                 x = i * (w - 8) / (n - 1) + 4
-                y = h - 4 - min(1.0, v / mx) * (h - 12)
+                y = h - 4 - min(1.0, v / mx) * (h - 4 - top)
                 pts.extend((x, y))
             c.create_line(*pts, fill=color, width=2)
+
+        # 图例：三条线各是什么（2026-12-25 用户反馈"这个线给个注释"）
+        #   每条各自按自己的量程归一化，所以是"趋势"不是绝对值对比
+        lx = 6
+        for label, color in (("温度 ℃", "#ff9d3c"),
+                             ("气体 ppm", "#b6e34b"),
+                             ("压力 MPa", "#4a9eff")):
+            c.create_line(lx, 8, lx + 14, 8, fill=color, width=2)
+            c.create_text(lx + 18, 8, text=label, anchor="w", fill=color,
+                          font=("Microsoft YaHei UI", 8))
+            lx += 108
 
     # ══════════════ 运行 ══════════════
     def run(self) -> None:

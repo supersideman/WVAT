@@ -74,6 +74,8 @@
   .pill.on{color:#0b2b26;background:var(--accent);border-color:var(--accent)}
   .pill.warn{color:#2b1f00;background:var(--warn);border-color:var(--warn)}
   .trend{margin-top:8px}
+  .tlegend{display:flex;gap:14px;margin-top:2px;font-size:12px;color:var(--dim)}
+  .tlegend em{font-style:normal;color:#4a5563}
   /* AI 参谋面板（数据来自手机，随 /sync 回传）*/
   .aibox{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
   .aibox.off{border-color:#5a4a1d}
@@ -232,7 +234,14 @@
       <span class="pill" id="p-ack">报警未确认</span>
     </div>
 
-    <div class="trend"><canvas id="trend" width="600" height="110"></canvas></div>
+    <div class="trend"><canvas id="trend" width="600" height="110"></canvas>
+      <div class="tlegend">
+        <span style="color:#ff9d3c">■ 温度 ℃</span>
+        <span style="color:#b6e34b">■ 气体 ppm</span>
+        <span style="color:#4a9eff">■ 压力 MPa</span>
+        <em>各自按自身量程归一化</em>
+      </div>
+    </div>
 
     <h2 style="margin-top:14px">AI 参谋 <span style="font-weight:400">（手机端计算，随同步回传）</span></h2>
     <div id="ai-box" class="aibox">
