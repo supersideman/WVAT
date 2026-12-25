@@ -134,31 +134,6 @@ static void on_intent_clicked(lv_event_t *e)
     fire_intent((ui_icon_t)(intptr_t)lv_event_get_user_data(e));
 }
 
-/* ── 抽屉里的急停格：同样长按 2 秒（和主界面大按钮一致）──
- * 规则不能一个入口长按、一个入口单击 —— 手掌扫过就停机。 */
-static uint32_t s_stop_t0 = 0;
-static bool s_stop_armed = false;
-
-static void stop_timer_cb(lv_timer_t *t)
-{
-    (void)t;
-    if (!s_stop_armed) return;
-    if (lv_tick_elaps(s_stop_t0) < 2000U) return;
-    s_stop_armed = false;
-    fire_intent(UI_ICON_STOP);
-}
-
-static void on_stop_press(lv_event_t *e)
-{
-    lv_event_code_t code = lv_event_get_code(e);
-    if (code == LV_EVENT_PRESSED) {
-        s_stop_armed = true;
-        s_stop_t0 = lv_tick_get();
-    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
-        s_stop_armed = false;       /* 松手取消 */
-    }
-}
-
 /** 点了返回：回主界面
  *  ⚠️ 动画方向用 MOVE_LEFT：抽屉现在是三页里最左边那一页，
  *     回主界面＝整屏向左推（和"从主界面右滑过来"对称）。 */
@@ -209,11 +184,11 @@ typedef struct {
     const char *label;      /* 格子下方的中文标注（图标看不懂就靠它）*/
 } drw_item_t;
 
-/* 6 个拓展指令（主界面已占用 A21 进料泵、A22 加热）
+/* 5 个拓展指令（主界面已占用 A21 进料泵、A22 加热、A99 急停）
  *
  * 排布按"安全 → 阀 → 查询"分组：
- *   第 1 行：急停 / 报警确认 / AI恢复
- *   第 2 行：进气阀 / 查询工况 / 排气阀
+ *   第 1 行：报警确认 / AI恢复 / 进气阀
+ *   第 2 行：查询工况 / 排气阀
  *
  * 历史改动（2026-12-12，都是真机上暴露出来的）：
  *   1) 复位原来用 UI_ICON_BACK（←），和抽屉左上角的返回键**同形** →
@@ -227,9 +202,10 @@ typedef struct {
  *   3) 每格加中文标注 —— 光有图标用户看不懂（用户原话）。
  *   4) 第 3 格从"复位"改成"AI恢复"（A28）：按下后由手机/电脑的 AI 读当前工况，
  *      自动执行该补的补、该排的排，直到回到正常工况。
- *      设备侧那个"直接复位"挪到仿真器面板上，人工用。 */
-static const drw_item_t k_items[6] = {
-    { UI_ICON_STOP,    UI_C_DANGER, "急停"     },   /* A99 */
+ *      设备侧那个"直接复位"挪到仿真器面板上，人工用。
+ *   5) 急停从抽屉里拿掉（2026-12-25）：主界面的大按钮已经是急停，一屏两处反而乱。
+ *      → 剩 5 格，第二行 2 格居中。 */
+static const drw_item_t k_items[5] = {
     { UI_ICON_OK,      UI_C_TEXT,   "报警确认" },   /* A25 */
     { UI_ICON_RESET,   UI_C_ACCENT, "AI恢复"   },   /* A28 */
     { UI_ICON_VALVE,   UI_C_TEXT,   "进气阀"   },   /* A23 */
@@ -280,14 +256,13 @@ lv_obj_t *ui_drawer_create(void)
 
     /* 超时守卫（常驻，200ms 一次）*/
     lv_timer_create(fb_timer_cb, 200, NULL);
-    /* 急停长按计时（50ms 一次）*/
-    lv_timer_create(stop_timer_cb, 50, NULL);
 
-    /* ── 3×2 指令格 ── */
-    for (int i = 0; i < 6; i++) {
+    /* ── 3×2 指令格（现在 5 格：第二行 2 格居中）── */
+    for (int i = 0; i < 5; i++) {
         int col = i % 3;
         int row = i / 3;
         int x = UI_DRW_X0 + col * UI_DRW_STEP_X;
+        if (row == 1) x += UI_DRW_STEP_X / 2;   /* 第二行只有 2 格 → 居中 */
         int y = UI_DRW_Y0 + row * UI_DRW_STEP_Y;
 
         lv_obj_t *card = dbox(s_drawer, x, y, UI_DRW_W, UI_DRW_H,
@@ -295,16 +270,7 @@ lv_obj_t *ui_drawer_create(void)
         ui_icon_draw(card, k_items[i].icon, UI_DRW_W / 2, UI_DRW_ICON_CY,
                      UI_DRW_ICON_SZ, k_items[i].color);
         drw_label(card, k_items[i].label);
-        if (k_items[i].icon == UI_ICON_STOP) {
-            /* 急停格：长按 2 秒才发（普通 CLICKED 会一点就炸）*/
-            lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_set_style_bg_color(card, COL(UI_C_PRESSED), LV_STATE_PRESSED);
-            lv_obj_add_event_cb(card, on_stop_press, LV_EVENT_PRESSED, NULL);
-            lv_obj_add_event_cb(card, on_stop_press, LV_EVENT_RELEASED, NULL);
-            lv_obj_add_event_cb(card, on_stop_press, LV_EVENT_PRESS_LOST, NULL);
-        } else {
-            dpressable(card, on_intent_clicked, (void *)(intptr_t)k_items[i].icon);
-        }
+        dpressable(card, on_intent_clicked, (void *)(intptr_t)k_items[i].icon);
     }
 
     /* ── 底部页面条：三个圆点（本页在最左）+ 右侧 ">" ──

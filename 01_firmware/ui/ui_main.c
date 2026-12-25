@@ -47,6 +47,8 @@ static ui_mic_cb_t    s_mic_cb    = NULL;   /* 录音开始/结束（电脑麦�
  * 单击就急停的话，手掌扫过屏幕整个车间就停了。按住期间松手 = 取消。 */
 #define ESTOP_HOLD_MS   2000U
 static lv_obj_t *s_estop_hint = NULL;   /* 按钮下方的提示字："长按 2 秒"/"按住 2 秒…" */
+static lv_obj_t *s_estop_veil = NULL;   /* 按住时盖住全屏的红色急停界面 */
+static lv_obj_t *s_estop_arc  = NULL;   /* 进度环（转满 2 秒才发急停） */
 static lv_timer_t *s_estop_timer = NULL;
 static uint32_t s_estop_t0 = 0;         /* 按下时刻 */
 static bool s_estop_armed = false;      /* 手指还按着 */
@@ -124,15 +126,52 @@ static void on_receipt_clicked(lv_event_t *e)
     ui_history_open();
 }
 
-/** 长按计时：按住满 2 秒才真正发急停 */
+/** 按住时盖住全屏的红色急停界面：大圆环进度 + 急停图标
+ *  首次按下时创建，之后只复用；松手 / 触发只是隐藏。 */
+static void estop_veil_build(void)
+{
+    if (s_estop_veil) return;
+
+    s_estop_veil = box(s_scr, 0, 0, UI_W, UI_H, 0, 0x2B0D0D, LV_OPA_COVER);
+    lv_obj_add_flag(s_estop_veil, LV_OBJ_FLAG_CLICKABLE);   /* 吃掉触摸，别点到底下 */
+
+    s_estop_arc = lv_arc_create(s_estop_veil);
+    lv_obj_set_pos(s_estop_arc, 40, 34);
+    lv_obj_set_size(s_estop_arc, 160, 160);
+    lv_arc_set_range(s_estop_arc, 0, (int16_t)ESTOP_HOLD_MS);
+    lv_arc_set_value(s_estop_arc, 0);
+    lv_obj_set_style_bg_opa(s_estop_arc, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_estop_arc, 10, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(s_estop_arc, COL(0x3A1A1A), LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_estop_arc, 10, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(s_estop_arc, COL(UI_C_DANGER), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(s_estop_arc, LV_OPA_TRANSP, LV_PART_KNOB);
+    lv_obj_clear_flag(s_estop_arc, LV_OBJ_FLAG_CLICKABLE);
+
+    ui_icon_draw(s_estop_veil, UI_ICON_STOP, UI_W / 2, 112, 44, UI_C_TEXT);
+
+    num_label(s_estop_veil, 0, 196, UI_W, &lv_font_cn_14,
+              UI_C_DANGER, "急停");
+    num_label(s_estop_veil, 0, 220, UI_W, &lv_font_cn_14,
+              UI_C_DIM, "按住转满 · 松手取消");
+}
+
+/** 长按计时：进度环转满 2 秒才真正发急停 */
 static void estop_timer_cb(lv_timer_t *t)
 {
     (void)t;
     if (!s_estop_armed) return;
-    if (lv_tick_elaps(s_estop_t0) < ESTOP_HOLD_MS) return;
+
+    uint32_t el = lv_tick_elaps(s_estop_t0);
+    if (s_estop_arc) {
+        int v = (el >= ESTOP_HOLD_MS) ? (int)ESTOP_HOLD_MS : (int)el;
+        lv_arc_set_value(s_estop_arc, (int16_t)v);
+    }
+    if (el < ESTOP_HOLD_MS) return;
 
     s_estop_armed = false;
     s_estop_fired = true;
+    if (s_estop_veil) lv_obj_add_flag(s_estop_veil, LV_OBJ_FLAG_HIDDEN);
     if (s_estop_hint) lv_label_set_text(s_estop_hint, "已发出急停");
 
     /* 走和意图格同一条通道：user_link 的 on_ui_intent → link_send_intent(STOP) = A99 */
@@ -140,7 +179,7 @@ static void estop_timer_cb(lv_timer_t *t)
     else ui_main_set_result(UI_ICON_STOP, true);   /* 无链路：本地演示 */
 }
 
-/** 急停大按钮的按下/松开（松手 = 取消，不到 2 秒不发）*/
+/** 急停大按钮的按下/松开：按下弹红色急停界面，松手立刻消失、不到 2 秒不发 */
 static void on_estop_press(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
@@ -148,9 +187,13 @@ static void on_estop_press(lv_event_t *e)
         s_estop_armed = true;
         s_estop_fired = false;
         s_estop_t0 = lv_tick_get();
+        estop_veil_build();
+        if (s_estop_arc) lv_arc_set_value(s_estop_arc, 0);
+        if (s_estop_veil) lv_obj_clear_flag(s_estop_veil, LV_OBJ_FLAG_HIDDEN);
         if (s_estop_hint) lv_label_set_text(s_estop_hint, "按住 2 秒…");
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         s_estop_armed = false;
+        if (s_estop_veil) lv_obj_add_flag(s_estop_veil, LV_OBJ_FLAG_HIDDEN);
         if (!s_estop_fired && s_estop_hint) lv_label_set_text(s_estop_hint, "长按 2 秒");
     }
 }
