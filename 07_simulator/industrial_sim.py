@@ -706,26 +706,56 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=8710)
     ap.add_argument("--quiet", action="store_true", help="不打印每秒状态")
     ap.add_argument("--remote", default="", metavar="URL",
-                    help="反向轮询模式：手机做服务端，例如 http://192.168.43.1:8711")
+                    help="模式 A（手机中继）：反向轮询手机网关，例如 http://192.168.43.1:8711")
+    ap.add_argument("--watch", default="", metavar="COMx",
+                    help="模式 B（电脑直连）：HC-05 的蓝牙 SPP 串口，例如 COM7")
+    ap.add_argument("--baud", type=int, default=9600,
+                    help="模式 B 串口波特率（HC-05 出厂 9600）")
+    ap.add_argument("--gui", action="store_true",
+                    help="打开桌面窗口面板（tkinter，不用浏览器）")
     ap.add_argument("--hmi", type=int, default=8712, help="可视化面板端口（127.0.0.1）")
     ap.add_argument("--no-hmi", action="store_true", help="不开可视化面板")
     args = ap.parse_args()
 
+    if args.remote and args.watch:
+        print("[sim] --remote 和 --watch 只能选一个：HC-05 同一时间只能连一台主机")
+        return 2
+
     if not args.no_hmi:
         start_hmi(args.hmi)
 
-    # 反向轮询模式：不起对外 HTTP 服务，改成主动去连手机
-    if args.remote:
-        print("[sim] 反向轮询模式 → %s" % args.remote, flush=True)
+    threading.Thread(target=sim_loop, args=(args.quiet,), daemon=True).start()
+
+    gw = None
+    if args.watch:
+        # 模式 B：仿真器自己当网关，直接连手表的 HC-05 串口
+        from watch_gateway import WatchGateway
+        gw = WatchGateway(PLANT, args.watch, args.baud, quiet=args.quiet)
+        gw.start()
+        mode = "电脑直连（模式 B · %s）" % args.watch
+        print("[sim] " + mode, flush=True)
+    elif args.remote:
+        print("[sim] 模式 A（手机中继）→ %s" % args.remote, flush=True)
         print("[sim] 手机端 App 需要打开（它监听 8711）", flush=True)
-        threading.Thread(target=sim_loop, args=(True,), daemon=True).start()
+        threading.Thread(target=remote_loop, args=(args.remote, args.quiet),
+                         daemon=True).start()
+        mode = "手机中继（模式 A）"
+    else:
+        mode = "本地"
+
+    if args.gui:
+        from hmi_tk import SimGui
+        SimGui(PLANT, gateway=gw, mode=mode).run()
+        return 0
+
+    # 无 GUI：模式 A/B 就靠后台线程跑，主线程挂住；本地模式还是起 HTTP 服务
+    if args.remote or args.watch:
         try:
-            remote_loop(args.remote, args.quiet)
+            while True:
+                time.sleep(1.0)
         except KeyboardInterrupt:
             print("\n[sim] 退出")
         return 0
-
-    threading.Thread(target=sim_loop, args=(args.quiet,), daemon=True).start()
 
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     print("[sim] 工业仿真器已启动 → http://%s:%d" % (args.host, args.port), flush=True)
